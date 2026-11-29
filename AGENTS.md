@@ -40,6 +40,13 @@ The Vite build uses relative asset URLs for both `/` and `/keycraft/`. Do not ch
 - Use shared state only where needed; pass explicit values and callbacks to helpers rather than introducing a DI layer. Keep session and prompt identity checks around delayed work so stale timers or voice jobs cannot affect the next round. Use `performance.now()` for elapsed response time and `Date.now()` for persisted timestamps.
 - Keep the existing storage key, lesson IDs, raw legacy records, and separate `curriculum.courseV3` mastery evidence. A failed migration must not overwrite the original save. Unavailable storage must not stop a run.
 
+## Blue Note Room Design Language
+
+- Follow the original **03 / Blue Note Room** preview, not its variations. The practice cue is the real prompt; omit the decorative “The next note is waiting.” heading and do not copy sample data or controls.
+- `src/style.css` owns the warm ink page, wine cue and oxblood emphasis, cream/paper text, brass rules and selected states, and cream/dark piano finishes. Use Georgia display type and the Arial Narrow / Helvetica Neue / Arial UI stack; keep fonts local, corners nearly square, shadows hard-offset, and print texture subtle.
+- Use the numbered curriculum rail, central cue and piano, and compact progress rail. At phone widths put practice routes, cue, and piano first; let the instrument and wide chart values scroll locally without clipping the page. Reuse the shared panel/control styles and `src/Catalog.svelte`, `src/Piano.svelte`, and `src/RunHistory.svelte`.
+- Keep state readable without color or narration: reached steps carry a check, current steps say “Now,” and pending states use dashed borders. Keep the target bar, held finish, latch marker, and focus outline distinct. Check text and focus contrast against the actual surface and match install branding to the ink palette.
+
 ## Important Files
 
 - `index.html`, `src/main.ts`, and `src/App.svelte` are the app entry and Svelte surface; `src/style.css` contains shared theme and layout rules.

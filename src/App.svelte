@@ -191,70 +191,55 @@
   <p role="status" class="feedback">{example.message}</p>
 {/snippet}
 
-<header class="topbar">
-  <div><div class="eyebrow">PIANO THEORY PRACTICE</div><h1>KeyCraft</h1></div>
-  <div class="controls">
-    <span id="midi-status" role="status">{midi.text}</span>
+<header class="masthead">
+  <div class="brand">
+    <span class="brand-mark" aria-hidden="true">K</span>
+    <div>
+      <h1>KeyCraft</h1>
+      <p class="brand-sub">The piano theory room</p>
+    </div>
+  </div>
+  <p class="room-stamp">Blue Note Room</p>
+  <div class="controls header-status">
+    <span id="midi-status" class="signal" class:connected={midi.connected} role="status">{midi.text}</span>
     {#if midi.canConnect && !midi.connected}
       <button type="button" disabled={midi.connecting} onclick={() => void input?.connectMidi()}>Connect MIDI</button>
     {/if}
   </div>
 </header>
 
+<nav class="controls room-links" aria-label="Practice routes">
+  <button type="button" id="just-practice" class="primary" aria-pressed={continuous}
+    onclick={() => continuous ? game.stop() : start({ kind: 'guided', entry: 'continuous' })}>{continuous ? 'Stop practice' : 'Just Practice'}</button>
+  <a class="route-link" href="#catalog-title">Free Play</a>
+</nav>
+
 <div class="layout">
-  <aside class="rail">
-    <section class="panel guided" aria-labelledby="guided-title">
-      <h2 id="guided-title">Guided curriculum</h2>
-      <div class="controls">
-        <button type="button" id="just-practice" class="primary" aria-pressed={continuous}
-          onclick={() => continuous ? game.stop() : start({ kind: 'guided', entry: 'continuous' })}>{continuous ? 'Stop practice' : 'Just Practice'}</button>
-        <button type="button" id="start-suggested" onclick={() => start({ kind: 'guided', entry: 'suggested' })}>Start suggested drill</button>
+  <main class="stage">
+    {#if view.prompt && !view.summary}
+      <div class="drill-strip">
+        <p class="eyebrow">
+          {#if view.scope?.kind === 'guided' || (view.scope?.kind === 'rotation' && view.scope.section)}{view.label} · {/if}
+          {MODES[view.prompt.mode]} · {currentLesson ? currentLesson.title + ' · ' : ''}{pretty(view.prompt.key)}{view.role ? ` · ${view.role === 'focus' ? 'Focus' : 'Review'}` : ''}
+        </p>
+        <p class="controls clock">
+          <strong id="round-label">Round {view.round}/{view.total}</strong>
+          <span>{view.seconds === undefined ? 'Untimed Practice' : `${view.seconds} s remaining`}</span>
+          {#if view.hearts !== undefined}<span>{view.hearts} {view.hearts === 1 ? 'heart' : 'hearts'} remaining</span>{/if}
+          <span>{view.points} pts · Combo {view.combo}</span>
+        </p>
       </div>
-      <p class="muted">{guidance}</p>
-      <details bind:open={pathOpen}>
-        <summary>View learning path</summary>
-        {#if pathOpen}
-          <ol class="learning-path">
-            {#each LESSONS as lesson, index (lesson.id)}
-              <li aria-current={view.scope?.kind === 'guided' && currentLesson?.id === lesson.id ? 'step' : undefined}>
-                {lesson.title} · {view.scope?.kind === 'guided' && currentLesson?.id === lesson.id && view.prompt
-                  ? `${view.role === 'review' ? 'Review' : 'Focus'} · ${pretty(view.prompt.key)}`
-                  : index < progress.curriculum.courseV3.admitted.length ? 'Admitted' : 'Upcoming'}
-              </li>
-            {/each}
-          </ol>
-        {/if}
-      </details>
-    </section>
-    <section class="panel"><Catalog {progress} {view} {revision} {start} /></section>
-  </aside>
+    {/if}
 
-  <main>
-    <section class="panel" aria-labelledby="settings-title">
-      <h2 id="settings-title">Standalone drills</h2>
-      <div class="controls">
-        <label>Mode<select value={mode} onchange={event => { mode = event.currentTarget.value as Mode; game.stop(); }}>
-          {#each Object.entries(MODES) as [id, title] (id)}<option value={id}>{title}</option>{/each}
-        </select></label>
-        <label>Key focus<select value={game.settings.key} onchange={event => { game.settings.key = event.currentTarget.value as Key | 'auto'; }}>
-          <option value="auto">Automatic · all keys</option>
-          {#each CANONICAL_KEYS as key}<option value={key}>{pretty(key)} major</option>{/each}
-        </select></label>
-        <label>Difficulty<select value={game.settings.difficulty} onchange={event => { game.settings.difficulty = event.currentTarget.value as Difficulty; }}>
-          <option value="foundation">Foundation</option><option value="intermediate">Intermediate</option><option value="jazz">Jazz</option>
-        </select></label>
-        <button type="button" class="primary" id="start-game" onclick={() => start({ kind: 'standalone', mode })}>Start training</button>
-      </div>
-      <div class="controls" role="group" aria-label="Scored run type">
-        <button type="button" aria-pressed={modeType === 'practice'} onclick={() => chooseRunType('practice')}>Practice</button>
-        <button type="button" aria-pressed={modeType === 'arcade'} onclick={() => chooseRunType('arcade')}>Arcade</button>
-        <span class="muted">Arcade applies to standalone and fixed-key runs.</span>
-      </div>
-    </section>
-
-    <section class="panel drill" aria-labelledby="drill-title">
+    <section class="panel drill cue" aria-labelledby={view.prompt && !view.summary ? 'challenge-title' : 'drill-title'}>
+      <span class="cue-mark" aria-hidden="true">♩</span>
       <div class="section-heading">
-        <div><div class="eyebrow">{view.label ?? 'LIVE DRILL'}</div><h2 id="drill-title" tabindex="-1" bind:this={drillHeading}>{view.summary ? 'Exercise complete' : view.phase === 'ready' ? 'Ready to play' : 'Current drill'}</h2></div>
+        <div>
+          {#if view.prompt && !view.summary}<p class="eyebrow">Your cue</p>{/if}
+          <h2 id="drill-title" tabindex="-1" bind:this={drillHeading} class:visually-hidden={Boolean(view.prompt && !view.summary)}>
+            {view.summary ? 'Exercise complete' : view.phase === 'ready' ? 'Ready to play' : 'Current drill'}
+          </h2>
+        </div>
         {#if view.phase !== 'ready' && !continuous}
           <button type="button" class="small" onclick={() => game.stop()}>{view.summary ? 'Back to ready' : 'End drill'}</button>
         {/if}
@@ -290,20 +275,15 @@
         {/if}
       {:else if view.prompt}
         {@const prompt = view.prompt}
-        <p class="prompt-meta">{MODES[prompt.mode]} · {currentLesson ? currentLesson.title + ' · ' : ''}{pretty(prompt.key)}{view.role ? ` · ${view.role === 'focus' ? 'Focus' : 'Review'}` : ''}</p>
-        <div class="controls clock">
-          <span id="round-label">Round {view.round}/{view.total}</span>
-          <span>{view.seconds === undefined ? 'Untimed Practice' : `${view.seconds} s remaining`}</span>
-          {#if view.hearts !== undefined}<span>{view.hearts} {view.hearts === 1 ? 'heart' : 'hearts'} remaining</span>{/if}
-          <span>{view.points} pts · Combo {view.combo}</span>
-        </div>
         <h3 id="challenge-title" tabindex="-1" bind:this={playHeading} aria-live="polite">{prompt.kind === 'stack' && prompt.stages.length > 1 ? stage?.label : prompt.title}</h3>
-        <p>{prompt.instruction}</p>
+        <p class="instruction">{prompt.instruction}</p>
         {#if prompt.kind === 'scale'}
-          <ol class="steps" aria-label="Scale progress">
+          <ol class="steps scale-steps" aria-label="Scale progress">
             {#each prompt.tones as tone, index}
               <li class:reached={index < view.step} aria-current={index === view.step ? 'step' : undefined}>
-                {index < view.step || view.hint ? pretty(tone.name) : index + 1}{index < view.step ? ' ✓' : ''}
+                <span class="step-number">{String(index + 1).padStart(2, '0')}</span>
+                {#if index < view.step || view.hint}{pretty(tone.name)}{index < view.step ? ' ✓' : ''}{/if}
+                {#if index === view.step}<span class="step-now">Now</span>{/if}
               </li>
             {/each}
           </ol>
@@ -311,7 +291,10 @@
           <ol class="steps" aria-label="Progression stages">
             {#each prompt.stages as item, index}
               {@const completed = index < view.stage || (view.phase === 'feedback' && !view.error)}
-              <li class:reached={completed} aria-current={!completed && index === view.stage ? 'step' : undefined}>{item.label}{completed ? ' ✓' : ''}</li>
+              <li class:reached={completed} aria-current={!completed && index === view.stage ? 'step' : undefined}>
+                {item.label}{completed ? ' ✓' : ''}
+                {#if !completed && index === view.stage}<span class="step-now">Now</span>{/if}
+              </li>
             {/each}
           </ol>
         {/if}
@@ -319,25 +302,79 @@
           <aside class="hint" aria-label="Answer hint"><strong>How to build it</strong><p>{prompt.theory}</p><p>{answerText(prompt)}</p></aside>
         {/if}
         <p class="feedback" class:error={view.error} role="status">{view.message}</p>
-        <div class="controls">
+        <div class="controls transport">
           {#if voiceStatus?.enabled}<button type="button" onclick={() => game.replay()} disabled={view.phase !== 'playing'}>Replay prompt</button>{/if}
-          <button type="button" onclick={() => game.toggleHint()} disabled={view.phase !== 'playing'}>{view.hint ? 'Hide hint' : 'Show hint (less XP)'}</button>
+          <button type="button" class="hint-toggle" onclick={() => game.toggleHint()} disabled={view.phase !== 'playing'}>{view.hint ? 'Hide hint' : 'Show hint (less XP)'}</button>
           <button type="button" onclick={() => game.skip()} disabled={view.phase !== 'playing'}>Skip</button>
         </div>
-        <aside class="theory"><h3>Theory Lens</h3><p>{prompt.theory}</p></aside>
       {/if}
     </section>
 
     {#if !view.summary}
-      <section class="panel monitor" aria-labelledby="input-title">
-        <h2 id="input-title">Piano & input</h2>
+      <section class="monitor" aria-labelledby="input-title">
+        <div class="practice-strip">
+          <h2 id="input-title">Piano &amp; input</h2>
+          <p class="note-readout">Last note: <strong>{view.lastNote === undefined ? '—' : midiName(view.lastNote)}</strong> · Held: {heldNames}</p>
+        </div>
         <Piano label="On-screen piano" keys={piano} targets={noteTargets} play={playVirtual} />
         {@render keyboardRegister()}
         <p class="muted">Click or focus a piano key and press Space to latch it. Computer keys: A W S E D F T G Y H U J K.</p>
-        <p><strong>Last note:</strong> {view.lastNote === undefined ? '—' : midiName(view.lastNote)} · <strong>Held:</strong> {heldNames}</p>
       </section>
     {/if}
 
+    {#if view.prompt && !view.summary}
+      <section class="panel" aria-labelledby="theory-title">
+        <h2 id="theory-title">Theory Lens</h2>
+        <p>{view.prompt.theory}</p>
+      </section>
+    {/if}
+
+    <section class="panel" aria-labelledby="settings-title">
+      <h2 id="settings-title">Standalone drills</h2>
+      <div class="controls">
+        <label>Mode<select value={mode} onchange={event => { mode = event.currentTarget.value as Mode; game.stop(); }}>
+          {#each Object.entries(MODES) as [id, title] (id)}<option value={id}>{title}</option>{/each}
+        </select></label>
+        <label>Key focus<select value={game.settings.key} onchange={event => { game.settings.key = event.currentTarget.value as Key | 'auto'; }}>
+          <option value="auto">Automatic · all keys</option>
+          {#each CANONICAL_KEYS as key}<option value={key}>{pretty(key)} major</option>{/each}
+        </select></label>
+        <label>Difficulty<select value={game.settings.difficulty} onchange={event => { game.settings.difficulty = event.currentTarget.value as Difficulty; }}>
+          <option value="foundation">Foundation</option><option value="intermediate">Intermediate</option><option value="jazz">Jazz</option>
+        </select></label>
+        <button type="button" class="primary" id="start-game" onclick={() => start({ kind: 'standalone', mode })}>Start training</button>
+      </div>
+      <div class="controls" role="group" aria-label="Scored run type">
+        <button type="button" aria-pressed={modeType === 'practice'} onclick={() => chooseRunType('practice')}>Practice</button>
+        <button type="button" aria-pressed={modeType === 'arcade'} onclick={() => chooseRunType('arcade')}>Arcade</button>
+        <span class="muted">Arcade applies to standalone and fixed-key runs.</span>
+      </div>
+    </section>
+  </main>
+
+  <aside class="insights" aria-label="Progress and app status">
+    <section class="panel progress-card" aria-labelledby="progress-title">
+      <h2 id="progress-title">Progress</h2>
+      <p class="rank">{stats.rank}</p>
+      <p class="level-marker">Level {stats.level}</p>
+      <p class="xp-label">To next level <strong>{stats.progress}/500 XP</strong></p>
+      <progress max="500" value={stats.progress} aria-label="XP toward next level"></progress>
+      <dl class="progress-totals">
+        <div><dt>Clears</dt><dd>{stats.clears}</dd></div>
+        <div><dt>Lifetime XP</dt><dd>{stats.xp}</dd></div>
+      </dl>
+      <button type="button" id="export-progress" onclick={() => exportProgress(progress)}>Export progress</button>
+      <p class="muted">JSON backup. Saves and voice caches live on this site and do not transfer automatically to another host.</p>
+      {#if storageError}<p role="status" class="error">{storageError}</p>{/if}
+      <details>
+        <summary>Accuracy by key</summary>
+        <ul class="accuracy">
+          {#each stats.keys as key (key.key)}
+            <li><strong>{pretty(key.key)}</strong> · {key.attempts ? `${key.correct ?? 0}/${key.attempts} first try (${Math.round((key.correct ?? 0) / key.attempts * 100)}%)${key.attempts >= 4 && (key.correct ?? 0) / key.attempts >= 0.8 ? ' · Strong' : ''}` : 'Not yet practiced'}</li>
+          {/each}
+        </ul>
+      </details>
+    </section>
     <section class="panel" aria-labelledby="voice-title">
       <h2 id="voice-title">Spoken prompts</h2>
       {#if voiceStatus && (voiceStatus.browserAvailable || voiceStatus.neuralAvailable)}
@@ -355,30 +392,10 @@
         {#if voiceStatus.warming}
           <p><progress value={voiceStatus.warming.done} max={voiceStatus.warming.total} aria-label="Prepared voice clips"></progress> {voiceStatus.warming.done}/{voiceStatus.warming.total} clips</p>
         {/if}
-        <p class="muted" role="status">{voiceStatus.message}</p>
+        <p class="signal" role="status">{voiceStatus.message}</p>
       {:else}
         <p>Speech is unavailable. Follow the written prompts.</p>
       {/if}
-    </section>
-  </main>
-
-  <aside class="insights" aria-label="Progress and app status">
-    <section class="panel" aria-labelledby="progress-title">
-      <h2 id="progress-title">Progress</h2>
-      <p><strong>{stats.rank}</strong> · Level {stats.level}</p>
-      <progress max="500" value={stats.progress} aria-label="XP toward next level"></progress>
-      <p>{stats.progress}/500 XP to next level · {stats.xp} lifetime XP · {stats.clears} clears</p>
-      <button type="button" id="export-progress" onclick={() => exportProgress(progress)}>Export progress</button>
-      <p class="muted">JSON backup. Saves and voice caches live on this site and do not transfer automatically to another host.</p>
-      {#if storageError}<p role="status" class="error">{storageError}</p>{/if}
-      <details>
-        <summary>Accuracy by key</summary>
-        <ul class="accuracy">
-          {#each stats.keys as key (key.key)}
-            <li><strong>{pretty(key.key)}</strong> · {key.attempts ? `${key.correct ?? 0}/${key.attempts} first try (${Math.round((key.correct ?? 0) / key.attempts * 100)}%)${key.attempts >= 4 && (key.correct ?? 0) / key.attempts >= 0.8 ? ' · Strong' : ''}` : 'Not yet practiced'}</li>
-          {/each}
-        </ul>
-      </details>
     </section>
     <section class="panel" aria-labelledby="quests-title">
       <h2 id="quests-title">Daily quests</h2>
@@ -410,6 +427,29 @@
         {/if}
       </section>
     {/if}
+  </aside>
+
+  <aside class="rail" aria-label="Curriculum">
+    <Catalog {progress} {view} {revision} {start} />
+    <section class="panel guided" aria-labelledby="guided-title">
+      <h2 id="guided-title">Guided curriculum</h2>
+      <button type="button" id="start-suggested" onclick={() => start({ kind: 'guided', entry: 'suggested' })}>Start suggested drill</button>
+      <p class="muted">{guidance}</p>
+      <details bind:open={pathOpen}>
+        <summary>View learning path</summary>
+        {#if pathOpen}
+          <ol class="learning-path">
+            {#each LESSONS as lesson, index (lesson.id)}
+              <li aria-current={view.scope?.kind === 'guided' && currentLesson?.id === lesson.id ? 'step' : undefined}>
+                {lesson.title} · {view.scope?.kind === 'guided' && currentLesson?.id === lesson.id && view.prompt
+                  ? `${view.role === 'review' ? 'Review' : 'Focus'} · ${pretty(view.prompt.key)}`
+                  : index < progress.curriculum.courseV3.admitted.length ? 'Admitted' : 'Upcoming'}
+              </li>
+            {/each}
+          </ol>
+        {/if}
+      </details>
+    </section>
   </aside>
 </div>
 

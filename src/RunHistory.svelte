@@ -5,7 +5,7 @@
   let { history }: { history: readonly HistoryRow[] } = $props();
   const series = $derived(chartSeries(history));
   const numbers = $derived(history.filter(row => row.curriculumScores).map(row => row.number));
-  const colors = ['#a9e3b5', '#ffd39f', '#9ed8ed', '#e8b5ef', '#dbe88d', '#ffb5aa', '#b2bcff', '#88ebe5'];
+  const colors = ['var(--focus)', 'var(--success)', 'var(--chart-rose)', 'var(--chart-blue)', 'var(--chart-violet)', 'var(--chart-turquoise)', 'var(--chart-peach)', 'var(--chart-pink)'];
   const marks = [0, 25, 50, 75, 100];
   const y = (value: number) => 170 - value * 1.5;
 
@@ -26,7 +26,7 @@
         <text x={x(number)} y="189" text-anchor="middle">{number}</text>
       {/each}
       {#each series as item, index (item.label)}
-        <g stroke={colors[index % colors.length]} fill={colors[index % colors.length]}>
+        <g style:stroke={colors[index % colors.length]} style:fill={colors[index % colors.length]}>
           <polyline points={item.points.map(point => `${x(point.number)},${y(point.value)}`).join(' ')}
             fill="none" stroke-width="2" stroke-dasharray={index >= colors.length ? '6 4' : undefined} />
           {#each item.points as point (point.number)}
@@ -60,10 +60,12 @@
 
 <style>
   figure { margin: 1.2rem 0; }
+  figcaption { color: var(--muted); }
+  figcaption strong { color: var(--paper); font-family: var(--display); }
   svg { width: 100%; display: block; }
   text { fill: var(--muted); font-size: 12px; }
   .grid { stroke: var(--border); }
   .legend { display: flex; flex-wrap: wrap; gap: .4rem 1rem; padding: 0; list-style: none; }
   .table-scroll { overflow-x: auto; }
-  td, th { padding: .25rem .5rem; text-align: left; white-space: nowrap; }
+  td, th { padding: .25rem .5rem; border-bottom: 1px solid var(--rule); text-align: left; white-space: nowrap; }
 </style>

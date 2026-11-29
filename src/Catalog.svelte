@@ -27,20 +27,25 @@
 </script>
 
 <nav aria-labelledby="catalog-title">
-  <h2 id="catalog-title">Free Play</h2>
+  <h2 id="catalog-title" class="section-kicker" tabindex="-1">Free Play set list</h2>
   <p class="muted">Choose any lesson or key without advancing the guided path.</p>
-  {#each sections as section (section.title)}
+  {#each sections as section, index (section.title)}
+    {@const currentSection = section.lessons.some(lesson => view.prompt?.lessonId === lesson.id)}
     <details class="catalog-section" ontoggle={event => event.currentTarget.open ? expandedSections.add(section.title) : expandedSections.delete(section.title)}>
-      <summary>{section.title} <span class="muted">· {section.score.toFixed(1)}%</span></summary>
+      <summary aria-current={currentSection ? 'true' : undefined}>
+        <span class="set-number" aria-hidden="true">{String(index + 1).padStart(2, '0')}</span>
+        <span>{section.title}<small class="muted">{section.score.toFixed(1)}%{currentSection ? ' · Current' : ''}</small></span>
+      </summary>
       {#if expandedSections.has(section.title)}
         <button type="button" class="small" onclick={() => start({ kind: 'rotation', label: section.title, lessonIds: section.lessons.map(lesson => lesson.id), section: true })}>
           Practice section
         </button>
         {#each section.lessons as lesson (lesson.id)}
+          {@const currentLesson = view.prompt?.lessonId === lesson.id}
           <details class="catalog-lesson" data-lesson={lesson.id} ontoggle={event => event.currentTarget.open ? expandedLessons.add(lesson.id) : expandedLessons.delete(lesson.id)}>
-            <summary>
+            <summary aria-current={currentLesson ? 'true' : undefined}>
               {lesson.title} <span class="muted">· {lesson.trace?.points ?? 0}% ·
-                {view.prompt?.lessonId === lesson.id ? view.role === 'review' ? 'Review' : view.role === 'focus' ? 'Focus' : 'Current' : lesson.admitted ? 'Admitted' : 'Upcoming'}
+                {currentLesson ? view.role === 'review' ? 'Review' : view.role === 'focus' ? 'Focus' : 'Current' : lesson.admitted ? 'Admitted' : 'Upcoming'}
               </span>
             </summary>
             {#if expandedLessons.has(lesson.id)}
@@ -67,9 +72,39 @@
 </nav>
 
 <style>
-  h2 { margin: 0; }
-  .catalog-section, .catalog-lesson { margin-top: .5rem; }
-  .catalog-lesson { margin-left: .6rem; }
+  nav { min-width: 0; overflow-wrap: anywhere; }
+  #catalog-title { scroll-margin-top: 1rem; }
+  .catalog-section { border-bottom: 1px solid var(--rule); }
+  .catalog-section:first-of-type { border-top: 1px solid var(--border); }
+  .catalog-section > summary {
+    display: grid;
+    grid-template-columns: 1.25rem minmax(0, 1fr) auto;
+    align-items: baseline;
+    gap: .35rem;
+    list-style: none;
+    padding: .55rem .3rem;
+    border-inline-start: 2px solid transparent;
+  }
+  .catalog-section > summary::-webkit-details-marker { display: none; }
+  .catalog-section > summary::after {
+    content: '';
+    width: .4em;
+    height: .4em;
+    border-inline-end: 1px solid var(--brass);
+    border-block-end: 1px solid var(--brass);
+    transform: rotate(-45deg);
+  }
+  .catalog-section[open] > summary::after { transform: rotate(45deg); }
+  summary:hover { color: var(--focus); }
+  .catalog-section > summary[aria-current] {
+    background: linear-gradient(90deg, var(--oxblood), transparent);
+    border-inline-start-color: var(--brass);
+    font-weight: 700;
+  }
+  .set-number { color: var(--focus); font: .83rem var(--display); }
+  .catalog-section small { display: block; }
+  .catalog-lesson { margin: .5rem 0 .5rem .6rem; }
+  .catalog-lesson > summary[aria-current] { color: var(--focus); font-weight: 700; }
   details > button { margin-top: .5rem; }
   .key-scores { list-style: none; margin: .5rem 0; padding: 0; display: grid; gap: .35rem; }
   .key-scores button { text-align: left; width: 100%; }
