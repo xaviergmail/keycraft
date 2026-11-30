@@ -2,80 +2,99 @@
 
 ## Purpose
 
-Help learners encounter new piano theory sooner while continuing to retrieve earlier concepts after a delay. Initial readiness adds to the curriculum; it does not certify all-key proficiency.
+Reinforce admitted piano theory lessons through focused practice and delayed review. Offer the next lesson in curriculum order only when every admitted lesson currently meets the full mastery criteria, including evidence in all 17 spelled keys.
 
 ## Requirements
 
-### Requirement: Core lessons precede full key coverage
-The guided path SHALL introduce existing lessons in curriculum order without requiring all-key proficiency. Each scale lesson SHALL enter the core path in one starter key. Unseen scale spellings SHALL remain available in Free Play and as guided expansion after the core lessons have been introduced.
-
-#### Scenario: Fresh learner reaches major triads promptly
-- **GIVEN** an empty save on the main guided path
-- **WHEN** the learner completes each round correctly on the first try without requesting a hint and accepts each next lesson
-- **THEN** the first major-triad round is presented by the 40th scored round, without a time delay or any requirement to complete all 17 spellings
-
-#### Scenario: The first scales are paired
-- **WHEN** a learner reaches scales for the first time in curriculum order and demonstrates readiness on C major
-- **THEN** A natural minor is the next offer, even if no other major scale key has been played
-
-#### Scenario: Transposition remains available
-- **WHEN** the last core focus is ready and there are scale spellings the learner has not yet played
-- **THEN** the guided path offers those as further practice without blocking earlier concepts
-- **AND** a learner can select any of those spellings directly in Free Play before then
-
 ### Requirement: Readiness uses unaided attempts
-The path SHALL consider a focus ready when the latest finished focus round is qualifying and at least three of the most recent four (or fewer if fewer have finished) qualify. A qualifying round is correct on the first try without assistance. For non-scale lessons the qualifying results SHALL span two distinct root or tonal-center pitch classes; for scales they SHALL use the focus key. Response speed SHALL NOT affect readiness.
+The path SHALL use the independent outcome classification in curriculum scoring. A qualifying result is correct on the first try without answer assistance. Clean results from scored focus, review, and explicit lesson drills use the same lesson/key evidence. Response speed SHALL NOT affect mastery.
 
 #### Scenario: Assistance does not count as independent recall
-- **WHEN** the learner views a worked example for a round, requests a hint, makes a mistake before completing, or skips a focus round
-- **THEN** that round cannot supply a qualifying result or count as more than one outcome
-- **AND** unscored examples and abandoned rounds do not count as attempts
+- **WHEN** a worked introduction or hint is shown, a first error commits a miss, or a round is skipped without a clean result
+- **THEN** that round cannot supply a qualifying result or count as more than one mastery outcome
+- **AND** playing the unscored example or abandoning an untouched round adds no outcome
 
 #### Scenario: Slow recall is not penalized
-- **WHEN** a learner takes longer than the old hint timer and then answers correctly without help
-- **THEN** no answer is automatically revealed on the guided recall round, and the answer qualifies on the same terms as a faster one
+- **WHEN** a learner takes longer than six seconds on a scheduled scored round and answers correctly without help
+- **THEN** no answer is automatically revealed, and the result qualifies on the same terms as a faster one
 
 #### Scenario: Transposition evidence reflects different notes
-- **WHEN** the learner's correct results on a non-scale focus use only one root pitch class, including enharmonic spellings of that root
-- **THEN** those results do not make the focus ready until the qualifying window includes a different root pitch class
+- **WHEN** all of the learner's non-scale successes use the same pitch class, even under multiple spellings
+- **THEN** they leave the other required root histories unmastered
+- **AND** C♯ and D♭ each need evidence assigned to their own displayed prompt
 
 ### Requirement: Focus practice leaves room for review
-While working on a focus in a scheduled run, the path SHALL reserve more practice for an unready focus than a ready one. Each full block of three rounds SHALL contain at least one focus round and one distinct review round when both are available. Review SHALL use introduced material rather than introducing an unaccepted lesson.
+Scheduled runs SHALL choose each round from admitted material. While a lesson needs work, schedule focus, focus, review in blocks of three, using focus for the review slot only if no distinct review pair is available. Prioritize unfinished key streaks in focus slots and offer every required spelling. When all admitted lessons are mastered, choose review while no new concept is accepted.
 
 #### Scenario: Fresh acquisition and recovery
-- **WHEN** a lesson is new or recent mistakes leave the learner short of readiness
-- **THEN** the upcoming block favors the focus without starving review of older material
-- **AND** if nothing else has been introduced, the learner can keep practicing without waiting
+- **WHEN** a learner has a new lesson or broken mastery on an admitted lesson
+- **THEN** focus goes to the newest admission while it needs work, otherwise to the earliest admitted unmastered lesson
+- **AND** a first unpracticed scale focus starts in its starter key; thereafter prioritize keys with deficient streaks by least recent presentation, with catalog key order breaking ties; if all streaks pass but the lesson still needs work, rotate its keys in the same least-recent order
+- **AND** if there is no distinct admitted review candidate, use the slot for focus instead of introducing a different lesson
 
 #### Scenario: All entries have been introduced
-- **WHEN** there is no next entry to introduce and the current focus is ready
-- **THEN** the path continues adaptive review without offering a nonexistent lesson
+- **WHEN** the last catalog lesson has been admitted
+- **THEN** incomplete entries can still receive focus and mastered entries receive review, but the path does not offer a nonexistent lesson
 
 ### Requirement: Review prioritizes material due after a delay
-On a review turn, the path SHALL prioritize introduced material whose next recall is due based on the time since it was last answered and its existing retention estimate. Review SHALL use per-key memory for scales and SHALL NOT require the learner to wait between sessions or repeat a whole lesson to continue.
+A review turn SHALL use previously presented, admitted lesson/key pairs, distinct from the pair that would be used for focus when focus is needed. Prioritize entries answered at least one estimated half-life ago, oldest presentation first. If none are due, favor higher recall need. Use the per-key history and do not require a waiting period before practice or advancement.
 
 #### Scenario: Overdue content returns after a break
-- **GIVEN** an introduced scale key is due for review and another introduced review entry was recently answered and is not due
+- **GIVEN** an admitted scale key is overdue and another review candidate was answered recently and is not due
 - **WHEN** the learner returns after a reload and reaches a review turn
-- **THEN** the overdue key is selected before the recently answered entry
-- **AND** advancing the focus does not remove the scale key from review
+- **THEN** the overdue key is selected first; advancing the guided frontier does not remove it from review
+
+#### Scenario: Ties and unseen practice
+- **WHEN** due candidates have the same last presentation or equal recall weights compete without a due candidate
+- **THEN** resolve ties by curriculum and key order; a key of an admitted lesson with no observations remains eligible for focus
 
 ### Requirement: Learner chooses the next focus
-The guided path SHALL offer one next entry when the current focus is ready and SHALL change the focus only after acceptance. Declining SHALL keep practice going and suppress the offer for the existing ten-minute cooldown. Both scheduled entry points SHALL follow the same rules and distinguish focus practice from review.
+Both guided entry points SHALL use the same gate and distinguish focus from review. After a finished exercise and its continuation action, offer at most one next admission if the gate passes. Advance only after acceptance and rechecking eligibility. Declining SHALL retain the path, resume practice, and suppress the offer for ten minutes across reloads.
 
 #### Scenario: Accept the next lesson
-- **WHEN** the learner accepts the next lesson offer
-- **THEN** that lesson becomes the focus and gets the existing first-exposure teaching aid before independent recall
+- **WHEN** the learner accepts an eligible offer after a completed exercise
+- **THEN** the next lesson becomes the new focus, starts a new scheduled drill, and receives a worked first-exposure teaching aid before its first independent recall
 
 #### Scenario: Keep practicing instead
-- **WHEN** the learner chooses to keep practicing
-- **THEN** the current focus and review continue without another offer during the cooldown
+- **WHEN** the learner chooses to continue practicing or dismisses the eligible offer
+- **THEN** the path and shared history remain intact, and no offer reappears during the saved ten-minute cooldown
 
 ### Requirement: Existing learning history remains usable
-The path SHALL preserve existing scores, lesson identities, per-item and per-spelling histories, and retention inputs. A valid saved focus SHALL resume across reload. Direct Free Play SHALL keep its chosen lesson, root, or branch scope and shared history without changing the guided focus.
+The path SHALL restore admitted lessons, focus, and key on reload and preserve legacy progress under the local-progress migration rules. Legacy exposure and early-readiness flags SHALL NOT manufacture independent full-mastery evidence. Free Play remains independently scoped and never advances the guided frontier.
 
 #### Scenario: Continue a saved course
-- **GIVEN** an existing save with a valid focus, scored roots, and a started later lesson
-- **WHEN** the learner opens the updated app and starts the guided path
-- **THEN** the saved focus and its applicable key resume, progress remains visible and exportable, and started lessons remain eligible for review
-- **AND** legacy scores or exposure alone do not manufacture unaided readiness evidence
+- **GIVEN** a same-origin save with a valid guided focus and separate earlier or later Free Play records
+- **WHEN** the rebuilt app loads the save
+- **THEN** it restores a valid focus within the migrated path and preserves all scores, item/key histories, and export data
+- **AND** unrelated Free Play history stays visible without unlocking or blocking a guided admission
+
+### Requirement: Admit concepts in curriculum order
+Just Practice and Start suggested drill SHALL share an ordered guided path. A new learner starts with note recognition only. The next admission SHALL be the next lesson in catalog order, and is possible only when every already-admitted lesson is currently mastered. Roots and variants of an admitted lesson are practice within that concept, not new admissions.
+
+#### Scenario: An early streak does not unlock harmony
+- **GIVEN** a fresh path and four unaided note-recognition answers in starter spellings
+- **WHEN** the learner reaches an exercise continuation
+- **THEN** the learner continues note recognition; four answers cannot unlock the next lesson, and there is no round-40 guarantee for major triads
+
+#### Scenario: A scale begins in its starter key and expands before advancement
+- **WHEN** the learner admits Major scale and has not yet practiced it
+- **THEN** its first focus is C major; the guided scheduler supplies the other required spellings while Major scale is admitted
+- **AND** the next lesson is A natural minor only after full-path mastery, including Major scale in all supported spellings
+
+#### Scenario: Direct practice of a locked concept does not enroll it
+- **WHEN** a learner plays Tritone substitute in Free Play before it is admitted
+- **THEN** the results are tracked but that lesson does not appear as guided material, raise the current gate, or move the guided frontier
+- **AND** independently earned evidence can be used once that lesson is admitted normally
+
+### Requirement: Check full mastery for each lesson and key
+A lesson SHALL require a lesson score of at least 80/100, at least 18 unaided successes in its most recent 20 classified mastery outcomes (at least 20 required), and four consecutive unaided successes in each of the 17 spelled-key histories. The gate SHALL use current evidence, never a latched status, timer, speed threshold, or XP total. Admission already earned is not revoked.
+
+#### Scenario: One missing key blocks the offer
+- **GIVEN** every admitted lesson would qualify except that G♯ natural minor has only three successive unaided successes
+- **WHEN** the learner reaches the next-offer boundary
+- **THEN** no new concept is offered; one more qualifying G♯ natural minor success can satisfy that root condition, but an A♭ natural minor success cannot
+
+#### Scenario: Earlier material can fall below the gate
+- **GIVEN** the latest lesson is mastered but a later missed review of an earlier lesson broke one root's required streak
+- **WHEN** the learner finishes the current exercise and preview
+- **THEN** the next exercise reinforces admitted material until the earlier evidence is repaired; the earlier lesson remains available

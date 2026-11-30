@@ -42,3 +42,13 @@ To publish to ChatGPT Sites, build and verify `dist/` locally, then publish that
 **Free Play** lets you choose a key, lesson, or full section without advancing the guided path. Lesson scores keep enharmonic spellings such as G♯ and A♭ separate. **Export progress** downloads a JSON backup; there is no in-app import. Saved progress migrates automatically on the same origin.
 
 Kokoro prepares spoken prompts in the background after a model download. If a clip isn't ready, KeyCraft tries browser speech without waiting for synthesis. Once offline practice is ready, you can reload and train without downloading the model. Instrument audio comes from your piano.
+
+## Offline updates
+
+KeyCraft starts from its offline copy and checks for new releases in the background. A verified update can reload an untouched tab on launch or after **Stop practice**, **End drill**, or **Back to ready**. It leaves active drills, other tabs, and in-progress setup alone.
+
+If the reload has to wait, look for **Reload to update** beside the practice routes. Use it from **Ready to play** once the notice's blockers clear. It resets temporary drill settings, not saved progress or cached voice clips. If progress couldn't be saved, export a backup before leaving the tab.
+
+If the browser still loads the previous shell after a switch, that tab can retry the same verified release with **Reload to update**. A background MIDI permission request does not block a switch; a connection you started from **Connect MIDI** can defer it while the request is pending.
+
+Older releases need one manual switch: while at **Ready to play**, use **Offline practice → Reload to update**. Alternatively, close all old KeyCraft tabs and installed windows after the new release is ready, then reopen. A normal refresh can still serve the old release; don't clear site data.

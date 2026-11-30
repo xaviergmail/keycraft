@@ -30,9 +30,12 @@
   let midnight: ReturnType<typeof setTimeout> | undefined;
   let revision = $state(0);
   let storageError = $state(local.error);
-  let mode = $state<Mode>('chords');
+  let unsavedProgress = $state(false);
+  const initialMode: Mode = 'chords';
+  let mode = $state<Mode>(initialMode);
   let modeType = $state<RunType>('practice');
   let midi = $state.raw<MidiStatus>({ text: 'Checking MIDI availability…', canConnect: false, connecting: false, connected: false });
+  let midiSetupRequested = $state(false);
   let piano = $state.raw<{ held: ReadonlySet<number>; latched: ReadonlySet<number>; base: number }>({ held: new Set(), latched: new Set(), base: 60 });
   let heldNames = $state('No notes held');
   let voiceStatus = $state.raw<VoiceState>();
@@ -42,11 +45,14 @@
   let playHeading = $state<HTMLElement>();
   let drillHeading = $state<HTMLElement>();
   let pathOpen = $state(false);
+  let updateEpoch = 0;
+  let autoUpdateArmed = true;
+  const updateInteractions = ['pointerdown', 'keydown', 'click', 'change', 'wheel'] as const;
 
   const game = new Game(progress, {
     changed: draw,
     save: () => {
-      local.save();
+      unsavedProgress = !local.save();
       storageError = local.error;
       revision += 1;
     },
@@ -58,13 +64,21 @@
       if (next) voice.prepare([next]);
     },
   });
-  const start: (scope: Scope) => void = game.start.bind(game);
+  const initialSettings = { ...game.settings };
+  let initialRegister: number;
 
   let view = $state.raw(game.view());
   const currentLesson = $derived(view.prompt?.lessonId ? LESSON_BY_ID.get(view.prompt.lessonId) : undefined);
   const stage = $derived(view.prompt?.kind === 'stack' ? view.prompt.stages[view.stage] : undefined);
   const continuous = $derived(view.scope?.kind === 'guided' && view.scope.entry === 'continuous');
   const noteTargets = $derived(view.hint && view.prompt ? exampleKeys(view.prompt, view.stage) : undefined);
+  const updateBlocked = $derived(
+    view.phase !== 'ready' ? 'Return to Ready to play to switch versions.'
+      : unsavedProgress ? 'Progress is unsaved. Export a backup before leaving this tab.'
+      : voiceStatus?.warming ? 'Wait for voice preparation to finish.'
+      : piano.held.size ? 'Release held notes to switch versions.'
+      : midiSetupRequested && midi.connecting ? 'Wait for MIDI setup to finish.' : undefined,
+  );
   const stats = $derived.by(() => {
     revision;
     return {
@@ -112,11 +126,48 @@
     }, Math.max(1, next.getTime() - Date.now()));
   }
 
+  function noteInteraction() {
+    autoUpdateArmed = false;
+    updateEpoch += 1;
+  }
+
+  function setupChanged() {
+    const { key, difficulty, runType } = game.settings;
+    return mode !== initialMode || key !== initialSettings.key || difficulty !== initialSettings.difficulty ||
+      runType !== initialSettings.runType || piano.base !== initialRegister;
+  }
+
+  function getUpdateBoundary(automatic: boolean) {
+    if (!mounted || document.hidden || updateBlocked || (automatic && (!autoUpdateArmed || setupChanged()))) return;
+    return updateEpoch;
+  }
+
+  function start(scope: Scope) {
+    noteInteraction();
+    game.start(scope);
+  }
+
+  function stopToReady() {
+    const wasPracticing = game.phase !== 'ready';
+    noteInteraction();
+    game.stop();
+    if (wasPracticing && !document.hidden && !updateBlocked && !setupChanged()) {
+      autoUpdateArmed = true;
+      offline?.reconsider();
+    }
+  }
+
   function playVirtual(note: number) { input?.toggleVirtual(note); }
 
   function chooseRunType(type: RunType) {
     modeType = type;
     game.settings.runType = type;
+  }
+
+  function connectMidi() {
+    if (!input) return;
+    midiSetupRequested = true;
+    input.connectMidi();
   }
 
   function toggleVoice() {
@@ -133,20 +184,31 @@
       piano = { held: input.held, latched: input.virtualHeld, base: input.baseNote };
       heldNames = input.held.size ? [...input.held].sort((a, b) => a - b).map(midiName).join(', ') : 'No notes held';
     }
-    input = createInput(event => game.input(event), status => { midi = status; }, refreshPiano);
+    input = createInput(event => {
+      if (event.kind === 'attack') noteInteraction();
+      game.input(event);
+    }, status => {
+      midi = status;
+      if (!status.connecting) midiSetupRequested = false;
+    }, refreshPiano);
+    initialRegister = input.baseNote;
     voice = createVoice(state => { voiceStatus = state; }, active => game.setSpeaking(active));
     voiceStatus = voice.state;
     refreshPiano();
     const onVisibility = () => {
       game.setHidden(document.hidden);
       scheduleMidnight();
+      if (!document.hidden) offline?.checkForUpdate();
     };
     const onBlur = () => game.invalidateTiming();
     window.addEventListener('blur', onBlur);
     document.addEventListener('visibilitychange', onVisibility);
     onVisibility();
     input.start();
-    if (import.meta.env.PROD) offline = registerOffline(state => { offlineStatus = state; });
+    if (import.meta.env.PROD) {
+      for (const type of updateInteractions) window.addEventListener(type, noteInteraction, { capture: true, passive: true });
+      offline = registerOffline(state => { offlineStatus = state; }, getUpdateBoundary);
+    }
 
     return () => {
       mounted = false;
@@ -154,10 +216,13 @@
       clearTimeout(midnight);
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('blur', onBlur);
+      if (import.meta.env.PROD) {
+        for (const type of updateInteractions) window.removeEventListener(type, noteInteraction, true);
+      }
+      offline?.dispose();
       game.stop();
       input?.dispose();
       voice?.dispose();
-      offline?.dispose();
     };
   });
 
@@ -203,15 +268,20 @@
   <div class="controls header-status">
     <span id="midi-status" class="signal" class:connected={midi.connected} role="status">{midi.text}</span>
     {#if midi.canConnect && !midi.connected}
-      <button type="button" disabled={midi.connecting} onclick={() => void input?.connectMidi()}>Connect MIDI</button>
+      <button type="button" disabled={midi.connecting} onclick={connectMidi}>Connect MIDI</button>
     {/if}
   </div>
 </header>
 
 <nav class="controls room-links" aria-label="Practice routes">
   <button type="button" id="just-practice" class="primary" aria-pressed={continuous}
-    onclick={() => continuous ? game.stop() : start({ kind: 'guided', entry: 'continuous' })}>{continuous ? 'Stop practice' : 'Just Practice'}</button>
+    onclick={() => continuous ? stopToReady() : start({ kind: 'guided', entry: 'continuous' })}>{continuous ? 'Stop practice' : 'Just Practice'}</button>
   <a class="route-link" href="#catalog-title">Free Play</a>
+  <span class="update-status" class:visually-hidden={!offlineStatus?.update} role="status">{offlineStatus?.update
+    ? `Update ready. ${updateBlocked ?? 'Reloading resets temporary drill settings.'}` : ''}</span>
+  {#if offlineStatus?.update}
+    <button type="button" class="small" disabled={Boolean(updateBlocked)} onclick={() => offline?.applyUpdate()}>Reload to update</button>
+  {/if}
 </nav>
 
 <div class="layout">
@@ -241,7 +311,7 @@
           </h2>
         </div>
         {#if view.phase !== 'ready' && !continuous}
-          <button type="button" class="small" onclick={() => game.stop()}>{view.summary ? 'Back to ready' : 'End drill'}</button>
+          <button type="button" class="small" onclick={stopToReady}>{view.summary ? 'Back to ready' : 'End drill'}</button>
         {/if}
       </div>
       {#if view.phase === 'ready'}
@@ -421,10 +491,6 @@
       <section class="panel" aria-labelledby="offline-title">
         <h2 id="offline-title">Offline practice</h2>
         <p role="status">{offlineStatus.message}</p>
-        {#if offlineStatus.update}
-          <button type="button" disabled={view.phase !== 'ready'} onclick={() => offline?.applyUpdate()}>Reload to update</button>
-          {#if view.phase !== 'ready'}<p>Return to Ready to play to switch versions.</p>{/if}
-        {/if}
       </section>
     {/if}
   </aside>

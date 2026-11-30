@@ -14,7 +14,7 @@ import type { Progress } from '../src/domain.ts';
 const FIXED_NOW = Date.parse('2025-01-15T12:00:00Z');
 
 const fixture = (name: string): unknown => JSON.parse(readFileSync(
-  new URL(`../openspec/changes/rebuild-keycraft-pwa/fixtures/${name}`, import.meta.url),
+  new URL(`./fixtures/${name}`, import.meta.url),
   'utf8',
 ));
 

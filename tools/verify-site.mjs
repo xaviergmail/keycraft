@@ -23,7 +23,7 @@ function filesUnder(root, current = root) {
 
 function cleanReference(reference, fromFile) {
   if (!reference || reference.startsWith('#') || reference.startsWith('data:')) return undefined;
-  if (/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(reference)) fail(`External or absolute asset reference: ${reference}`);
+  if (/^(?:[a-z][a-z\d+.-]*:|[\\/])/i.test(reference.trimStart())) fail(`External or absolute asset reference: ${reference}`);
   const sentinel = 'https://keycraft.invalid/keycraft/';
   const base = new URL(fromFile, sentinel);
   let resolved;
@@ -117,13 +117,18 @@ function verify(directoryName) {
   const stableWorker = readFileSync(requireFile(root, 'sw.js', 'stable service worker'), 'utf8');
   new Script(stableWorker, { filename: 'sw.js' });
   allowed.add('sw.js');
-  const workerRefs = [...stableWorker.matchAll(/importScripts\(\s*["']\.\/(sw\.[0-9a-f]{16}\.js)["']\s*\)/g)].map(match => match[1]);
+  const workerRefs = [...stableWorker.matchAll(/importScripts\(\s*["']\.\/(sw\.([0-9a-f]{16})\.js)["']\s*\)/g)];
   if (workerRefs.length !== 1) fail('sw.js must import exactly one content-versioned worker');
-  const versionedName = workerRefs[0];
+  const [, versionedName, version] = workerRefs[0];
   requireFile(root, versionedName, 'versioned service worker');
   allowed.add(versionedName);
   const versionedWorker = readFileSync(join(root, versionedName), 'utf8');
   new Script(versionedWorker, { filename: versionedName });
+  const workerVersion = versionedWorker.match(/^const VERSION = "([0-9a-f]{16})";$/m)?.[1];
+  const stamps = index.match(/<meta\b[^>]*\sname\s*=\s*(?:"keycraft-release"|'keycraft-release'|keycraft-release(?=[\s/>]))[^>]*>/gi);
+  if (workerVersion !== version || stamps?.length !== 1 || stamps[0] !== `<meta name="keycraft-release" content="${version}">`) {
+    fail('Release ID mismatch between index.html and the service worker');
+  }
   const cached = new Set();
   for (const [reference, expected] of parsePrecache(versionedWorker)) {
     const target = cleanReference(reference, versionedName);

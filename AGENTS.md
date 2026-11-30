@@ -59,6 +59,6 @@ Use Node.js 24 or later and npm with the checked-in lockfile; no backend. Web MI
 
 ## Testing & QA
 
-Use `npm run check` and the relevant `node --test tests/*.test.ts` files. Use the synthetic acceptance and legacy-save fixtures in `openspec/changes/rebuild-keycraft-pwa/fixtures/`; the old browser bundle is not a test dependency.
+Use `npm run check` and the relevant `node --test tests/*.test.ts` files. Automated legacy-save tests load synthetic saves from `tests/fixtures/`. [`acceptance.json`](openspec/changes/archive/2026-11-29-rebuild-keycraft-pwa/fixtures/acceptance.json) is historical manual QA evidence, not a test dependency.
 
-Verify actual input, dialogs, summaries, and export in a browser. Serve a production build below `/keycraft/` to check the release; verify offline reload and safe update activation on a disposable origin. For voice/MIDI, distinguish simulated failures and device input from real audio and hardware checks.
+Verify actual input, dialogs, summaries, and export in a browser. Serve successive production builds below `/keycraft/` on a disposable origin to check offline reload and safe activation. Publish an update while a chord progression is playing; the old page must stay through feedback and results and switch only at a safe return to Ready. For voice/MIDI, distinguish simulated failures and device input from real audio and hardware checks.

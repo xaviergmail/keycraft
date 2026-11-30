@@ -111,7 +111,11 @@ self.addEventListener('message', event => {
   if (event.data?.type === 'KEYCRAFT_ACTIVATE') {
     event.waitUntil(self.skipWaiting());
   } else if (event.data?.type === 'KEYCRAFT_STATUS') {
-    event.waitUntil(tellClients({ type: 'KEYCRAFT_OFFLINE_READY' }));
+    if (event.ports[0]) {
+      event.ports[0].postMessage({ type: 'KEYCRAFT_RELEASE', version: VERSION, scope: self.registration.scope });
+    } else {
+      event.waitUntil(tellClients({ type: 'KEYCRAFT_OFFLINE_READY' }));
+    }
   }
 });
 
@@ -141,6 +145,10 @@ export function pwa() {
     generateBundle: {
       order: 'post',
       handler(_options, bundle) {
+        const html = bundle['index.html'];
+        if (html?.type !== 'asset' || typeof html.source !== 'string' || !html.source.includes('</head>')) {
+          throw new Error('Cannot stamp the KeyCraft release ID: missing index.html head');
+        }
         const names = [...new Set([...Object.keys(bundle), ...STATIC_FILES])].sort();
         const assets = names.map(name => {
           const entry = bundle[name];
@@ -151,6 +159,9 @@ export function pwa() {
           return [normaliseAssetPath(name), hash];
         });
         const version = createHash('sha256').update(serviceWorker('', assets)).digest('hex').slice(0, 16);
+        // Derive the ID before stamping, then verify the exact HTML bytes we publish.
+        html.source = html.source.replace('</head>', `  <meta name="keycraft-release" content="${version}">\n</head>`);
+        assets[names.indexOf('index.html')][1] = createHash('sha256').update(html.source).digest('hex');
         const versionedName = `sw.${version}.js`;
         this.emitFile({ type: 'asset', fileName: versionedName, source: serviceWorker(version, assets) });
         this.emitFile({

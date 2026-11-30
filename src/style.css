@@ -145,6 +145,7 @@ progress::-moz-progress-bar { background: var(--brass); }
 .room-links::after { content: ''; flex: 1 0 1rem; height: 1px; background: var(--rule); }
 .room-links :is(button, a) { font-size: .8rem; font-weight: 700; letter-spacing: .09em; text-transform: uppercase; }
 .room-links button { box-shadow: 3px 3px 0 rgba(12, 4, 8, .32); }
+.update-status { color: var(--muted); font-size: .85rem; }
 .route-link { background: transparent; border-color: transparent; text-decoration: none; }
 
 .layout {
