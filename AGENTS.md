@@ -1,5 +1,7 @@
 # Repository Guidelines
 
+Follow [RULES.md](RULES.md) for tracking deferred work.
+
 ## Project Overview
 
 KeyCraft is a browser-only adaptive piano theory trainer for notes, intervals, scales, chords, and jazz harmony. Play with Web MIDI, the on-screen piano, or a computer keyboard. Progress stays in the browser; spoken prompts are optional.
@@ -13,7 +15,7 @@ KeyCraft is a browser-only adaptive piano theory trainer for notes, intervals, s
 ## Key Directories
 
 - `src/` is the editable Svelte/TypeScript app; `tests/` contains focused Node tests. `public/` contains install assets; `tools/` builds and verifies the static release.
-- `dist/` is generated output and the publish root. Do not put editable source or checked-in assets there. `docs/initial-chat.md` is a historical handoff, not a spec.
+- `dist/` is the generated build used by Pages. Do not put editable source or checked-in assets there. `docs/initial-chat.md` is a historical handoff, not a spec.
 - `openspec/` holds accepted specs in `specs/` and proposals in `changes/`. OMP discovers the workflow skills in `.agents/skills/`; use `/skill:openspec-explore` to investigate or `/skill:openspec-propose` to draft a change.
 
 ## Development Commands
@@ -31,7 +33,7 @@ npm run preview                               # Serve the production app and wor
 
 The Vite build uses relative asset URLs for both `/` and `/keycraft/`. Do not change the default base or rewrite generated references by hand.
 
-`.github/workflows/pages.yml` rebuilds the pushed commit on `main` and publishes only the fresh site files to GitHub Pages. No local rebuild is needed for that deployment. ChatGPT Sites still publishes `dist/` separately.
+`.github/workflows/pages.yml` rebuilds the pushed commit on `main` and publishes only the fresh site files to GitHub Pages. No local rebuild is needed for deployment.
 
 ## Code Conventions & Common Patterns
 
@@ -51,7 +53,7 @@ The Vite build uses relative asset URLs for both `/` and `/keycraft/`. Do not ch
 
 - `index.html`, `src/main.ts`, and `src/App.svelte` are the app entry and Svelte surface; `src/style.css` contains shared theme and layout rules.
 - `vite.config.ts` and `tools/pwa.mjs` produce the release. `public/manifest.webmanifest` and the generated worker control only their deployment path. Keep previous assets usable while an older client is still playing.
-- `README.md` covers local use and Pages setup. `.openai/hosting.json` keeps `dist/` as the ChatGPT Sites publish root.
+- `README.md` covers local use and GitHub Pages setup.
 
 ## Runtime/Tooling Preferences
 

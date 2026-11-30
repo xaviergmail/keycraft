@@ -53,4 +53,4 @@ Export progress SHALL download JSON as `keycraft-progress-YYYY-MM-DD.json`, usin
 #### Scenario: Check the exported score by spelled key
 - **WHEN** the learner plays C and D natural minor and exports from the rebuilt app
 - **THEN** the envelope uses an ISO timestamp and the `progress` data contains both separate key histories along with the saved guided state and exercise scores
-- **AND** moving from ChatGPT Sites or localhost to Pages without a shared origin does not make that data appear there automatically
+- **AND** serving the app from a different origin does not make that data appear there automatically

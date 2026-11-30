@@ -31,9 +31,7 @@ npm run preview
 2. Push to `main`. The [Pages workflow](.github/workflows/pages.yml) rebuilds that commit and publishes only after the build and upload succeed. No local rebuild is needed for Pages.
 3. Open **Actions → Deploy to GitHub Pages** and select the run for that commit. Open the URL shown by the `deploy` job (normally `https://xaviergmail.github.io/keycraft/`) and answer a drill to confirm the site works.
 
-GitHub Pages uses separate browser storage. Progress and cached voice clips from localhost or ChatGPT Sites won't appear there.
-
-To publish to ChatGPT Sites, build and verify `dist/` locally, then publish that directory separately. Neither host needs a backend.
+Progress and cached voice clips stay on the browser origin where they were saved. Data from localhost does not carry over to GitHub Pages.
 
 ## Practice
 
