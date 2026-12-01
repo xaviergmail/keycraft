@@ -17,7 +17,7 @@
   import { voiceCatalog } from './prompts.ts';
   import { BADGES, QUESTS, levelFor } from './results.ts';
   import { admissionStatus, MASTERY } from './schedule.ts';
-  import { exportProgress, exportSaveRecovery, openProgress } from './storage.ts';
+  import { exportProgress, exportSaveRecovery, openProgress, parseProgressBackup, type ProgressBackupPreview } from './storage.ts';
   import { createVoice } from './voice.ts';
   import type { VoiceState } from './voice.ts';
 
@@ -42,6 +42,13 @@
   let offlineStatus = $state.raw<OfflineState>();
   let teachingDialog = $state<HTMLDialogElement>();
   let advanceDialog = $state<HTMLDialogElement>();
+  let restoreDialog = $state<HTMLDialogElement>();
+  let backupInput = $state<HTMLInputElement>();
+  let restorePreview = $state.raw<ProgressBackupPreview>();
+  let restoreStatus = $state.raw<{ message: string; error: boolean }>();
+  let restoreRequest: { revision: number } | undefined;
+  const restoreDiscardsPending = $derived(storage.blocked && local.hasPending);
+  let restoring = $state(false);
   let playHeading = $state<HTMLElement>();
   let drillHeading = $state<HTMLElement>();
   let pathOpen = $state(false);
@@ -75,6 +82,7 @@
   );
   const updateBlocked = $derived(
     view.phase !== 'ready' ? 'Return to Ready to play to switch versions.'
+      : restoring ? 'Wait for progress restore to finish.'
       : storage.blocked ? storage.message : setupBlocked,
   );
   const history = $derived.by(() => {
@@ -149,6 +157,8 @@
   }
 
   function start(scope: Scope) {
+    if (restoring) return;
+    if (restoreRequest) clearRestore('Choose the backup again when you return to Ready to play.');
     noteInteraction();
     game.start(scope);
   }
@@ -161,6 +171,72 @@
       autoUpdateArmed = true;
       offline?.reconsider();
     }
+  }
+
+  function clearRestore(message?: string, error = false) {
+    restoreRequest = undefined;
+    restorePreview = undefined;
+    restoreStatus = message ? { message, error } : undefined;
+  }
+
+  function staleRestore() {
+    clearRestore('Progress changed after you chose the backup. Choose it again to review the replacement.', true);
+  }
+
+  async function chooseBackup(event: Event & { currentTarget: HTMLInputElement }) {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    input.value = '';
+    if (game.phase !== 'ready' || restoring) return;
+    clearRestore();
+    if (!file) return;
+    const expected = local.persistedRevision;
+    if (expected === undefined) {
+      clearRestore('Saved progress is not available yet. Retry saving, then choose the backup again.', true);
+      return;
+    }
+    const request = { revision: expected };
+    restoreRequest = request;
+    restoreStatus = { message: 'Reading backup…', error: false };
+    try {
+      const contents = await file.text();
+      if (restoreRequest !== request || game.phase !== 'ready') return;
+      if (request.revision !== local.persistedRevision) { staleRestore(); return; }
+      const result = parseProgressBackup(contents);
+      if (!result.ok) { clearRestore(result.message, true); return; }
+      restorePreview = result.preview;
+      restoreStatus = undefined;
+    } catch {
+      if (restoreRequest === request) clearRestore('The backup file could not be read. Choose it again.', true);
+    }
+  }
+
+  async function confirmRestore() {
+    const request = restoreRequest;
+    const preview = restorePreview;
+    if (!request || !preview || game.phase !== 'ready' || restoring) return;
+    if (local.persistedRevision !== request.revision) { staleRestore(); return; }
+    noteInteraction();
+    restoring = true;
+    try {
+      const result = await local.replaceProgress(request.revision, preview.progress);
+      if (!result.ok) {
+        clearRestore(`Progress was not restored. ${result.reason} Choose the backup again to retry.`, true);
+        return;
+      }
+      game.resetSavedFocus();
+      clearRestore(result.warning
+        ? 'Progress restored. The compatibility copy still needs repair. Use Retry saving.'
+        : 'Progress restored.');
+    } finally {
+      restoring = false;
+      offline?.reconsider();
+    }
+  }
+
+  function cancelRestore(event?: Event) {
+    event?.preventDefault();
+    if (!restoring) clearRestore('Restore canceled. Your progress was not replaced.');
   }
 
   function playVirtual(note: number) { input?.toggleVirtual(note); }
@@ -196,6 +272,8 @@
       const unblocked = storage.blocked && !state.blocked;
       storage = state;
       if (progressChanged) revision += 1;
+      if (restoreRequest && !restoring &&
+          (progressChanged || local.persistedRevision !== restoreRequest.revision)) staleRestore();
       if (unblocked) offline?.reconsider();
     }, () => {
       try { commits?.postMessage(null); } catch { /* Closing tab. */ }
@@ -215,7 +293,7 @@
     }
     input = createInput(event => {
       if (event.kind === 'attack') noteInteraction();
-      game.input(event);
+      if (!restoring) game.input(event);
     }, status => {
       midi = status;
       if (!status.connecting) midiSetupRequested = false;
@@ -273,6 +351,12 @@
     if (teaching && !teachingDialog.open) teachingDialog.showModal();
     if (advancing && !advanceDialog.open) advanceDialog.showModal();
   });
+
+  $effect(() => {
+    if (!restoreDialog) return;
+    if (restorePreview && !restoreDialog.open) restoreDialog.showModal();
+    if (!restorePreview && restoreDialog.open) restoreDialog.close();
+  });
 </script>
 
 {#snippet keyboardRegister()}
@@ -312,7 +396,7 @@
 </header>
 
 <nav class="controls room-links" aria-label="Practice routes">
-  <button type="button" id="just-practice" class="primary" aria-pressed={continuous}
+  <button type="button" id="just-practice" class="primary" aria-pressed={continuous} disabled={restoring}
     onclick={() => continuous ? stopToReady() : start({ kind: 'guided', entry: 'continuous' })}>{continuous ? 'Stop practice' : 'Just Practice'}</button>
   <a class="route-link" href="#catalog-title">Free Play</a>
   <span class="update-status" class:visually-hidden={!offlineStatus?.update} role="status">{offlineStatus?.update
@@ -450,7 +534,7 @@
         <label>Difficulty<select value={game.settings.difficulty} onchange={event => { game.settings.difficulty = event.currentTarget.value as Difficulty; }}>
           <option value="foundation">Foundation</option><option value="intermediate">Intermediate</option><option value="jazz">Jazz</option>
         </select></label>
-        <button type="button" class="primary" id="start-game" onclick={() => start({ kind: 'standalone', mode })}>Start training</button>
+        <button type="button" class="primary" id="start-game" disabled={restoring} onclick={() => start({ kind: 'standalone', mode })}>Start training</button>
       </div>
       <div class="controls" role="group" aria-label="Scored run type">
         <button type="button" aria-pressed={modeType === 'practice'} onclick={() => chooseRunType('practice')}>Practice</button>
@@ -471,8 +555,15 @@
         <div><dt>Clears</dt><dd>{stats.clears}</dd></div>
         <div><dt>Lifetime XP</dt><dd>{stats.xp}</dd></div>
       </dl>
-      <button type="button" id="export-progress" onclick={() => exportProgress(progress)}>Export progress</button>
-      <p class="muted">JSON backup. Saves and voice caches live on this site and do not transfer automatically to another host.</p>
+      <div class="controls">
+        <button type="button" id="export-progress" onclick={() => exportProgress(progress)}>Export progress</button>
+        <button type="button" id="restore-progress" disabled={view.phase !== 'ready' || restoring}
+          onclick={() => { if (game.phase === 'ready' && !restoring) backupInput?.click(); }}>Restore progress</button>
+        <input type="file" id="restore-file" accept="application/json,.json" hidden bind:this={backupInput}
+          disabled={view.phase !== 'ready' || restoring} onchange={chooseBackup} />
+      </div>
+      <p class="muted">Export a JSON backup or restore one at Ready to play. Voice clips stay on this site.</p>
+      <p id="restore-status" role="status" class:error={Boolean(restoreStatus?.error)} class:visually-hidden={!restoreStatus}>{restoreStatus?.message ?? ''}</p>
       <p id="save-status" role="status" class:error={storage.problem}>
         {storage.message}
         {#if storage.recovery && !storage.blocked}An older or conflicting save was kept separately; it was not merged.{/if}
@@ -522,7 +613,8 @@
           <li><strong>{quest.title}</strong>: {quest.description} · {Math.min(stats.daily[quest.id], quest.target)}/{quest.target}</li>
         {/each}
       </ul>
-      <button type="button" disabled={stats.daily.claimed || QUESTS.some(quest => stats.daily[quest.id] < quest.target)} onclick={() => game.claimReward()}>
+      <button type="button" disabled={restoring || stats.daily.claimed || QUESTS.some(quest => stats.daily[quest.id] < quest.target)}
+        onclick={() => { if (!restoring) game.claimReward(); }}>
         {stats.daily.claimed ? 'Reward claimed' : 'Claim daily reward (+200 XP)'}
       </button>
     </section>
@@ -546,7 +638,7 @@
     <Catalog {progress} {view} {revision} {start} />
     <section class="panel guided" aria-labelledby="guided-title">
       <h2 id="guided-title">Guided curriculum</h2>
-      <button type="button" id="start-suggested" onclick={() => start({ kind: 'guided', entry: 'suggested' })}>Start suggested drill</button>
+      <button type="button" id="start-suggested" disabled={restoring} onclick={() => start({ kind: 'guided', entry: 'suggested' })}>Start suggested drill</button>
       <div class="muted" role="status">
         {#if guidance.kind === 'blocked'}
           <p><strong>{guidance.lesson.title}</strong> is not ready for the next lesson.</p>
@@ -607,6 +699,32 @@
     <div class="controls">
       <button type="button" class="primary" onclick={() => game.answerOffer(true)}>Start next lesson</button>
       <button type="button" onclick={() => game.answerOffer(false)}>Keep practicing</button>
+    </div>
+  {/if}
+</dialog>
+
+<dialog bind:this={restoreDialog} aria-labelledby="restore-title"
+  aria-describedby={restoreDiscardsPending ? 'restore-summary restore-warning' : 'restore-summary'}
+  aria-busy={restoring} oncancel={cancelRestore}>
+  {#if restorePreview}
+    {@const summary = restorePreview.summary}
+    <h2 id="restore-title">Replace saved progress?</h2>
+    <p id="restore-summary">Backup from {new Date(restorePreview.exportedAt).toLocaleString()}. Restoring replaces all progress on this site; it does not merge records.</p>
+    <dl class="progress-totals">
+      <div><dt>Lifetime XP</dt><dd>{summary.xp}</dd></div>
+      <div><dt>Guided lessons admitted</dt><dd>{summary.admitted}</dd></div>
+      <div><dt>Exercise history</dt><dd>{summary.historyRows}</dd></div>
+      <div><dt>Spelled-key records</dt><dd>{summary.spelledKeys}</dd></div>
+      <div><dt>Classified records</dt><dd>{summary.classified}</dd></div>
+    </dl>
+    {#if restoreDiscardsPending}
+      <p id="restore-warning" class="error">This tab has unsaved progress. A successful replacement will discard it. You can export your current work first.</p>
+    {/if}
+    {#if restoring}<p role="status">Restoring progress…</p>{/if}
+    <div class="controls">
+      <button type="button" disabled={restoring} onclick={() => cancelRestore()}>Cancel</button>
+      <button type="button" disabled={restoring} onclick={() => exportProgress(progress)}>Export current progress</button>
+      <button type="button" class="primary" disabled={restoring} onclick={confirmRestore}>Replace progress</button>
     </div>
   {/if}
 </dialog>

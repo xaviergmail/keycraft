@@ -36,6 +36,24 @@ const isRecord = (value: unknown): value is Record<string, unknown> => (
   typeof value === 'object' && value !== null && !Array.isArray(value)
 );
 
+const hasOwn = (value: object, key: string): boolean => (
+  Object.prototype.hasOwnProperty.call(value, key)
+);
+
+const safeSet = (target: Record<string, unknown>, key: string, value: unknown): void => {
+  if (key === '__proto__') return;
+  Object.defineProperty(target, key, {
+    configurable: true,
+    enumerable: true,
+    writable: true,
+    value,
+  });
+};
+
+const transientKey = (key: string): boolean => (
+  /^(?:audio|audioBlob|audioData|audioBuffer|voice|voiceCache|voiceClips|voicePreferences|voiceSettings|held|heldNotes|transient|session|sessionState|midi|midiState|input|inputState)$/i.test(key)
+);
+
 const finite = (value: unknown): value is number => (
   typeof value === 'number' && Number.isFinite(value)
 );
@@ -66,7 +84,7 @@ const cloneValue = (value: unknown, seen = new WeakSet<object>()): unknown => {
   const result: Record<string, unknown> = {};
   for (const [key, item] of Object.entries(value)) {
     const cloned = cloneValue(item, seen);
-    if (cloned !== undefined) result[key] = cloned;
+    if (cloned !== undefined) safeSet(result, key, cloned);
   }
   return result;
 };
@@ -162,11 +180,15 @@ const normalizeTrace = (value: unknown): Trace => {
 const rootMap = (value: unknown): Record<string, unknown> => {
   if (!isRecord(value)) return {};
   const result: Record<string, unknown> = {};
-  if (isRecord(value.roots)) Object.assign(result, value.roots);
-  if (isRecord(value.rootTraces)) Object.assign(result, value.rootTraces);
+  if (isRecord(value.roots)) {
+    for (const [key, row] of Object.entries(value.roots)) safeSet(result, key, row);
+  }
+  if (isRecord(value.rootTraces)) {
+    for (const [key, row] of Object.entries(value.rootTraces)) safeSet(result, key, row);
+  }
   if (Object.keys(result).length) return result;
   for (const key of KEYS) {
-    if (isRecord(value[key])) result[key] = value[key];
+    if (isRecord(value[key])) safeSet(result, key, value[key]);
   }
   return result;
 };
@@ -201,7 +223,7 @@ const normalizeTraceMap = (value: unknown, lesson = false): Record<string, Trace
   const result: Record<string, Trace | LessonTrace> = {};
   for (const [key, row] of Object.entries(source)) {
     if (!isRecord(row)) continue;
-    result[key] = lesson ? normalizeLessonTrace(row) : normalizeTrace(row);
+    safeSet(result, key, lesson ? normalizeLessonTrace(row) : normalizeTrace(row));
   }
   return result;
 };
@@ -239,7 +261,7 @@ const normalizeStats = (value: unknown): Record<string, { attempts: number; corr
     const declaredAttempts = Math.floor(nonNegative(row.attempts, 0));
     const correct = Math.floor(nonNegative(row.correct, 0));
     const attempts = Math.max(declaredAttempts, correct);
-    result[key] = { attempts, correct };
+    safeSet(result, key, { attempts, correct });
   }
   return result;
 };
@@ -248,7 +270,7 @@ const normalizeResponseTimes = (value: unknown): Record<string, number[]> => {
   const source = isRecord(value) ? value : {};
   const result: Record<string, number[]> = {};
   for (const [key, row] of Object.entries(source)) {
-    if (Array.isArray(row)) result[key] = numericArray(row, 25);
+    if (Array.isArray(row)) safeSet(result, key, numericArray(row, 25));
   }
   return result;
 };
@@ -257,7 +279,7 @@ const normalizeBestScores = (value: unknown): Record<string, number> => {
   const source = isRecord(value) ? value : {};
   const result: Record<string, number> = {};
   for (const [key, score] of Object.entries(source)) {
-    if (finite(score)) result[key] = score;
+    if (finite(score)) safeSet(result, key, score);
   }
   return result;
 };
@@ -296,10 +318,12 @@ const normalizeDaily = (value: unknown, now: number): Daily => {
     claimed: source.claimed === true,
   };
 };
-const hasProgressFields = (value: Record<string, unknown>): boolean => {
-  const known = ['xp', 'correct', 'attempts', 'bestStreak', 'modeStats', 'keyStats', 'achievements', 'bestScores', 'responseTimes', 'freeDrills', 'exerciseHistory', 'curriculum', 'daily'];
-  return known.some((key) => key in value);
-};
+const PROGRESS_FIELDS = [
+  'xp', 'correct', 'attempts', 'bestStreak', 'modeStats', 'keyStats', 'achievements',
+  'bestScores', 'responseTimes', 'freeDrills', 'exerciseHistory', 'curriculum', 'daily', 'focus',
+] as const;
+const hasProgressFields = (value: Record<string, unknown>): boolean =>
+  PROGRESS_FIELDS.some(key => hasOwn(value, key));
 
 const TRACE_EVIDENCE_KEYS = ['recent', 'mastery', 'points', 'score', 'attempts', 'firstTry', 'lastAsked', 'lastAnswered', 'lastPracticed', 'halfLife', 'solidified', 'timings', 'baseline', 'latencySlope', 'explainedAt', 'learned', 'mastered'];
 
@@ -320,12 +344,12 @@ const conceptsFromLegacy = (curriculum: Record<string, unknown>, ids: readonly s
     for (const source of sources) {
       const row = source?.[id];
       if (hasTraceEvidence(row)) {
-        result[id] = normalizeLessonTrace(row);
+        safeSet(result, id, normalizeLessonTrace(row));
         break;
       }
     }
     const direct = curriculum[id];
-    if (!result[id] && hasTraceEvidence(direct)) result[id] = normalizeLessonTrace(direct);
+    if (!result[id] && hasTraceEvidence(direct)) safeSet(result, id, normalizeLessonTrace(direct));
   }
   return result;
 };
@@ -370,26 +394,29 @@ const mergeConceptMaps = (
   primary: Record<string, LessonTrace>,
   secondary: Record<string, LessonTrace>,
 ): Record<string, LessonTrace> => {
-  const result: Record<string, LessonTrace> = { ...secondary };
+  const result: Record<string, LessonTrace> = {};
+  for (const [lessonId, trace] of Object.entries(secondary)) safeSet(result, lessonId, trace);
   for (const [lessonId, trace] of Object.entries(primary)) {
     const previous = result[lessonId];
     if (!previous) {
-      result[lessonId] = trace;
+      safeSet(result, lessonId, trace);
       continue;
     }
     const roots: Partial<Record<Key, Trace>> = {
       ...previous.rootTraces,
       ...trace.rootTraces,
     };
-    result[lessonId] = { ...previous, ...trace, rootTraces: roots };
+    safeSet(result, lessonId, { ...previous, ...trace, rootTraces: roots });
   }
   return result;
 };
 
-const mergeTraceMaps = (primary: Record<string, Trace>, secondary: Record<string, Trace>): Record<string, Trace> => ({
-  ...secondary,
-  ...primary,
-});
+const mergeTraceMaps = (primary: Record<string, Trace>, secondary: Record<string, Trace>): Record<string, Trace> => {
+  const result: Record<string, Trace> = {};
+  for (const [key, trace] of Object.entries(secondary)) safeSet(result, key, trace);
+  for (const [key, trace] of Object.entries(primary)) safeSet(result, key, trace);
+  return result;
+};
 
 const admittedPrefix = (raw: unknown, ids: readonly string[]): string[] => {
   const requested = new Set(Array.isArray(raw) ? raw.filter((item): item is string => typeof item === 'string') : []);
@@ -553,6 +580,358 @@ const normalizeProgress = (source: Record<string, unknown>, now: number): Progre
   return result;
 };
 
+export interface ProgressBackupSummary {
+  xp: number;
+  admitted: number;
+  historyRows: number;
+  spelledKeys: number;
+  classified: number;
+}
+
+export interface ProgressBackupPreview {
+  exportedAt: string;
+  progress: Progress;
+  summary: ProgressBackupSummary;
+}
+
+export type ProgressBackupParseResult =
+  | { ok: true; preview: ProgressBackupPreview }
+  | { ok: false; reason: 'decode' | 'unsupported' | 'migration'; message: string };
+
+const isVersionMarker = (key: string): boolean =>
+  /^(?:(?:format|schema|progress|save|course)[_-]?)?version$/i.test(key);
+const hasVersionMarker = (value: Record<string, unknown>, allowCourseVersion = false): boolean =>
+  Object.keys(value).some(key => isVersionMarker(key) && (!allowCourseVersion || key !== 'version'));
+const LEGACY_GROUPS = new Set(Object.keys(INTERVAL_GROUPS));
+
+const sanitizedValue = (
+  value: unknown,
+  key?: string,
+  seen = new WeakSet<object>(),
+): unknown => {
+  if (key === '__proto__' || key === GENERATION_FIELD || (key && transientKey(key))) return undefined;
+  if (value === null || typeof value !== 'object') return value;
+  if (typeof Blob !== 'undefined' && value instanceof Blob) return undefined;
+  if (seen.has(value)) return undefined;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    return value
+      .map(item => sanitizedValue(item, undefined, seen))
+      .filter(item => item !== undefined);
+  }
+  if (!isRecord(value)) return undefined;
+  const result: Record<string, unknown> = {};
+  for (const [childKey, childValue] of Object.entries(value)) {
+    const safe = sanitizedValue(childValue, childKey, seen);
+    if (safe !== undefined) safeSet(result, childKey, safe);
+  }
+  return result;
+};
+
+const validNumberField = (
+  source: Record<string, unknown>,
+  key: string,
+  nonNegativeValue = false,
+): boolean => {
+  if (!hasOwn(source, key)) return true;
+  const value = source[key];
+  return finite(value) && (!nonNegativeValue || value >= 0);
+};
+
+const validStringArray = (value: unknown): boolean => (
+  Array.isArray(value) && value.every(item => typeof item === 'string')
+);
+
+const validBooleanArray = (value: unknown): boolean => (
+  Array.isArray(value) && value.every(item => typeof item === 'boolean')
+);
+
+const validNumberArray = (value: unknown): boolean => (
+  Array.isArray(value) && value.every(item => finite(item) && item >= 0)
+);
+
+const validSelection = (value: unknown): boolean => {
+  if (!isRecord(value)) return false;
+  const lessonId = value.lessonId ?? value.skillId ?? value.id ?? value.lesson;
+  if (lessonId !== undefined && typeof lessonId !== 'string') return false;
+  const key = value.key ?? value.root ?? value.center;
+  if (key !== undefined && !validKey(key)) return false;
+  return lessonId !== undefined || key !== undefined;
+};
+
+const validTrace = (value: unknown): boolean => {
+  if (!isRecord(value)) return false;
+  if (hasVersionMarker(value)) return false;
+  const arrays: readonly [string, (candidate: unknown) => boolean][] = [
+    ['recent', validBooleanArray],
+    ['mastery', candidate => Array.isArray(candidate) && candidate.every(item => (
+      item === 'unaided-success' || item === 'miss' || item === 'assisted'
+    ))],
+    ['timings', validNumberArray],
+  ];
+  for (const [key, valid] of arrays) {
+    if (hasOwn(value, key) && !valid(value[key])) return false;
+  }
+  for (const key of [
+    'points', 'score', 'attempts', 'firstTry', 'lastAsked', 'lastAnswered', 'lastPracticed',
+    'halfLife', 'solidified', 'baseline', 'latencySlope', 'explainedAt',
+  ]) {
+    if (!validNumberField(value, key, true)) return false;
+  }
+  for (const key of ['learned', 'mastered']) {
+    if (hasOwn(value, key) && typeof value[key] !== 'boolean') return false;
+  }
+  if (hasOwn(value, 'rootTraces')) {
+    const roots = value.rootTraces;
+    if (!isRecord(roots)) return false;
+    for (const [key, row] of Object.entries(roots)) {
+      if (!validKey(key) || !validTrace(row)) return false;
+    }
+  }
+  if (hasOwn(value, 'roots')) {
+    const roots = value.roots;
+    if (!isRecord(roots)) return false;
+    for (const [key, row] of Object.entries(roots)) {
+      if (!validKey(key) || !(validTrace(row) || validBooleanArray(row))) return false;
+    }
+  }
+  return true;
+};
+
+const validTraceMap = (value: unknown): boolean => {
+  if (!isRecord(value)) return false;
+  return Object.values(value).every(row => validTrace(row));
+};
+
+const validStatsMap = (value: unknown): boolean => {
+  if (!isRecord(value)) return false;
+  return Object.values(value).every(row => {
+    if (!isRecord(row)) return false;
+    return validNumberField(row, 'attempts', true) && validNumberField(row, 'correct', true);
+  });
+};
+
+const validHistory = (value: unknown): boolean => {
+  if (!Array.isArray(value)) return false;
+  return value.every(row => {
+    if (!isRecord(row)) return false;
+    if (!validNumberField(row, 'number', true) || !validNumberField(row, 'accuracy')) return false;
+    if (hasOwn(row, 'label') && typeof row.label !== 'string') return false;
+    if (hasOwn(row, 'curriculumScores') && !isRecord(row.curriculumScores)) return false;
+    if (isRecord(row.curriculumScores) && !Object.values(row.curriculumScores).every(score => finite(score))) return false;
+    if (hasOwn(row, 'testedSkills') && !validStringArray(row.testedSkills)) return false;
+    return true;
+  });
+};
+
+const validDaily = (value: unknown): boolean => {
+  if (!isRecord(value)) return false;
+  if (hasOwn(value, 'date') && (
+    typeof value.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value.date)
+  )) return false;
+  for (const key of ['rounds', 'notes', 'jazz']) {
+    if (!validNumberField(value, key, true)) return false;
+  }
+  return !hasOwn(value, 'claimed') || typeof value.claimed === 'boolean';
+};
+
+const validLegacyLesson = (value: unknown): boolean => {
+  if (!isRecord(value)) return false;
+  if (!validTrace(value)) return false;
+  for (const [key, row] of Object.entries(value)) {
+    if (!validKey(key)) continue;
+    if (!isRecord(row) || !validTrace(row)) return false;
+  }
+  return true;
+};
+
+const validGroupedInterval = (value: unknown): boolean => {
+  if (!isRecord(value)) return false;
+  for (const [key, row] of Object.entries(value)) {
+    if (!validKey(key) || !isRecord(row) || !validTrace(row)) return false;
+    if (!hasOwn(row, 'intervalHistory')) continue;
+    if (!isRecord(row.intervalHistory)) return false;
+    if (!Object.values(row.intervalHistory).every(history => validBooleanArray(history))) return false;
+  }
+  return true;
+};
+
+const validCourseV3 = (value: unknown): boolean => {
+  if (!isRecord(value) || value.version !== 3) return false;
+  const recognized = ['concepts', 'items', 'admitted', 'focus', 'offerAfter', 'guidedExplained'];
+  if (!recognized.some(key => hasOwn(value, key))) return false;
+  if (hasOwn(value, 'concepts') && !validTraceMap(value.concepts)) return false;
+  if (hasOwn(value, 'items') && !validTraceMap(value.items)) return false;
+  if (hasOwn(value, 'admitted') && !validStringArray(value.admitted)) return false;
+  if (hasOwn(value, 'focus') && !validSelection(value.focus)) return false;
+  if (!validNumberField(value, 'offerAfter', true)) return false;
+  if (hasOwn(value, 'guidedExplained') && !validStringArray(value.guidedExplained)) return false;
+  return !hasVersionMarker(value, true);
+};
+
+const validLegacyAnchor = (value: unknown): boolean => {
+  if (!isRecord(value)) return false;
+  const lessonId = value.lessonId ?? value.skillId ?? value.id ?? value.lesson;
+  if (lessonId !== undefined && typeof lessonId !== 'string') return false;
+  const key = value.key ?? value.root ?? value.center;
+  if (key !== undefined && !validKey(key)) return false;
+  if (hasOwn(value, 'outcomes') && (
+    !Array.isArray(value.outcomes)
+    || !value.outcomes.every(item => item === null || typeof item === 'string')
+  )) return false;
+  for (const field of ['offerAfter', 'clean', 'lastPracticed']) {
+    if (!validNumberField(value, field, true)) return false;
+  }
+  return true;
+};
+
+const validCourseV2 = (value: unknown): boolean => {
+  if (!isRecord(value)) return false;
+  if (hasOwn(value, 'version') && value.version !== 2) return false;
+  if (hasVersionMarker(value, true)) return false;
+  if (hasOwn(value, 'concepts') && !validTraceMap(value.concepts)) return false;
+  if (hasOwn(value, 'items') && !validTraceMap(value.items)) return false;
+  if (hasOwn(value, 'pacing') && !validLegacyAnchor(value.pacing)) return false;
+  if (hasOwn(value, 'focus') && !validLegacyAnchor(value.focus)) return false;
+  return validNumberField(value, 'offerAfter', true);
+};
+
+const validCurriculum = (value: unknown): boolean => {
+  if (!isRecord(value)) return false;
+  let recognized = false;
+  for (const [key, row] of Object.entries(value)) {
+    if (key === 'courseV3') {
+      recognized = true;
+      if (!validCourseV3(row)) return false;
+    } else if (key === 'courseV2') {
+      recognized = true;
+      if (!validCourseV2(row)) return false;
+    } else if (key === 'concepts' || key === 'items') {
+      recognized = true;
+      if (!validTraceMap(row)) return false;
+    } else if (key === 'focus' || key === 'pacing') {
+      recognized = true;
+      if (!validLegacyAnchor(row)) return false;
+    } else if (key === 'offerAfter') {
+      recognized = true;
+      if (!finite(row) || row < 0) return false;
+    } else if (LESSON_BY_ID.has(key)) {
+      recognized = true;
+      if (!validLegacyLesson(row)) return false;
+    } else if (LEGACY_GROUPS.has(key)) {
+      recognized = true;
+      if (!validGroupedInterval(row)) return false;
+    } else if (isVersionMarker(key) || /^courseV\d+$/i.test(key)) {
+      return false;
+    }
+  }
+  return recognized;
+};
+
+const validProgressShape = (value: unknown): value is Record<string, unknown> => {
+  if (!isRecord(value)) return false;
+  if (hasVersionMarker(value)) return false;
+  if (!validNumberField(value, 'xp', true)) return false;
+  for (const key of ['correct', 'attempts', 'bestStreak']) {
+    if (!validNumberField(value, key, true)) return false;
+  }
+  if (hasOwn(value, 'modeStats') && !validStatsMap(value.modeStats)) return false;
+  if (hasOwn(value, 'keyStats') && !validStatsMap(value.keyStats)) return false;
+  if (hasOwn(value, 'achievements') && !validStringArray(value.achievements)) return false;
+  if (hasOwn(value, 'bestScores')) {
+    if (!isRecord(value.bestScores) || !Object.values(value.bestScores).every(score => finite(score))) return false;
+  }
+  if (hasOwn(value, 'responseTimes')) {
+    if (!isRecord(value.responseTimes) || !Object.values(value.responseTimes).every(row => validNumberArray(row))) return false;
+  }
+  if (hasOwn(value, 'freeDrills') && !isRecord(value.freeDrills)) return false;
+  if (hasOwn(value, 'exerciseHistory') && !validHistory(value.exerciseHistory)) return false;
+  if (hasOwn(value, 'daily') && !validDaily(value.daily)) return false;
+  if (hasOwn(value, 'curriculum') && !validCurriculum(value.curriculum)) return false;
+  if (hasOwn(value, 'focus') && !validLegacyAnchor(value.focus)) return false;
+  return hasProgressFields(value);
+};
+
+const normalizeReplacement = (value: unknown, at: number): Progress => {
+  const source = sanitizedValue(value);
+  if (!validProgressShape(source)) throw new Error('Progress backup has an unsupported shape.');
+  return normalizeProgress(source, at);
+};
+
+const validExportedAt = (value: unknown): value is string => (
+  typeof value === 'string'
+  && /^(?:\d{4}|[+-]\d{6})-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)$/.test(value)
+  && Number.isFinite(Date.parse(value))
+);
+
+const backupSummary = (progress: Progress): ProgressBackupSummary => {
+  const course = progress.curriculum.courseV3;
+  let spelledKeys = 0;
+  let classified = 0;
+  for (const trace of Object.values(course.concepts)) {
+    classified += trace.mastery.length;
+    for (const [key, root] of Object.entries(trace.rootTraces)) {
+      if (!validKey(key) || !root) continue;
+      spelledKeys += 1;
+      classified += root.mastery.length;
+    }
+  }
+  for (const trace of Object.values(course.items)) classified += trace.mastery.length;
+  return {
+    xp: progress.xp,
+    admitted: course.admitted.length,
+    historyRows: progress.exerciseHistory.length,
+    spelledKeys,
+    classified,
+  };
+};
+
+export function parseProgressBackup(contents: string, now?: number): ProgressBackupParseResult {
+  let value: unknown;
+  try {
+    value = JSON.parse(contents);
+  } catch {
+    return {
+      ok: false,
+      reason: 'decode',
+      message: 'Progress backup could not be decoded as JSON.',
+    };
+  }
+  if (!isRecord(value)
+      || Object.keys(value).length !== 3
+      || !hasOwn(value, 'exportedAt')
+      || !hasOwn(value, 'application')
+      || !hasOwn(value, 'progress')
+      || value.application !== 'Keycraft'
+      || !validExportedAt(value.exportedAt)
+      || !isRecord(value.progress)) {
+    return {
+      ok: false,
+      reason: 'unsupported',
+      message: 'Progress backup is unsupported; choose a Keycraft export file.',
+    };
+  }
+  try {
+    const source = sanitizedValue(value.progress);
+    if (!validProgressShape(source)) {
+      return {
+        ok: false,
+        reason: 'unsupported',
+        message: 'Progress backup is unsupported; its progress shape is not recognized.',
+      };
+    }
+    const progress = normalizeProgress(source, clockValue(now));
+    awardBadges(progress);
+    return { ok: true, preview: { exportedAt: value.exportedAt, progress, summary: backupSummary(progress) } };
+  } catch {
+    return {
+      ok: false,
+      reason: 'migration',
+      message: 'Progress backup could not be migrated; no changes were made.',
+    };
+  }
+}
+
 export function createProgress(now?: number): Progress {
   const at = clockValue(now);
   const course: Course = {
@@ -647,34 +1026,18 @@ export function openProgress(
     progress = createProgress(at);
   }
   const authority = createProgressAuthority({
-    getStorage, decode: decodeSavedProgress, validateReplacement: normalizeSavedProgress,
+    getStorage, decode: decodeSavedProgress, validateReplacement: normalizeReplacement,
     indexedDB: persistence,
   });
   return createProgressSession(progress, raw, error, authority, clock);
 }
-
-const exportSafeValue = (value: unknown, key?: string, seen = new WeakSet<object>()): unknown => {
-  if (key && /^(?:audio|audioBlob|voiceCache|voiceClips|heldNotes|transient|session)$/i.test(key)) return undefined;
-  if (value === null || typeof value !== 'object') return value;
-  if (typeof Blob !== 'undefined' && value instanceof Blob) return undefined;
-  if (seen.has(value)) return undefined;
-  seen.add(value);
-  if (Array.isArray(value)) return value.map((item) => exportSafeValue(item, undefined, seen)).filter((item) => item !== undefined);
-  if (!isRecord(value)) return undefined;
-  const result: Record<string, unknown> = {};
-  for (const [childKey, childValue] of Object.entries(value)) {
-    const safe = exportSafeValue(childValue, childKey, seen);
-    if (safe !== undefined) result[childKey] = safe;
-  }
-  return result;
-};
 
 export function progressBackup(progress: Progress, now?: number): { filename: string; contents: string } {
   const at = clockValue(now);
   const envelope = {
     exportedAt: isoTimestamp(at),
     application: 'Keycraft',
-    progress: exportSafeValue(progress) ?? createProgress(at),
+    progress: sanitizedValue(progress) ?? createProgress(at),
   };
   let contents: string;
   try {

@@ -226,3 +226,26 @@ for (const entry of ['continuous', 'suggested'] as const) {
     assert.equal(progress.exerciseHistory.length, 1);
   });
 }
+
+test('a restored focus resumes from the same Ready game without resetting speech or input', () => {
+  const progress = createProgress(WALL);
+  const effects: string[] = [];
+  const game = new Game(progress, {
+    changed() {}, save() {},
+    clearVirtual: () => { effects.push('clear input'); },
+    speech: () => { effects.push('speech'); },
+  }, { wall: () => WALL, mono: () => 0 }, () => 0);
+  const scope = { kind: 'guided', entry: 'suggested' } as const;
+  game.start(scope);
+  game.stop();
+  const before = effects.length;
+
+  progress.curriculum.courseV3.focus = { lessonId: 'notes', key: 'Gb' };
+  game.resetSavedFocus();
+  assert.equal(game.progress, progress);
+  assert.equal(game.phase, 'ready');
+  assert.equal(effects.length, before);
+
+  game.start(scope);
+  assert.equal(game.view().prompt?.key, 'Gb');
+});

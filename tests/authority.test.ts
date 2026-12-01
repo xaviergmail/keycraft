@@ -6,11 +6,11 @@ import {
   type AuthorityPersistence,
   type ProgressBatch,
 } from '../src/progress-authority.ts';
-import { createProgress, migrateProgress } from '../src/storage.ts';
+import { createProgress, migrateProgress, openProgress } from '../src/storage.ts';
 import type { Progress } from '../src/domain.ts';
-import type { ProgressMutation } from '../src/progress-events.ts';
+import { applyProgressMutation, type ProgressMutation } from '../src/progress-events.ts';
 
-const NOW = Date.parse('2025-01-15T12:00:00Z');
+const NOW = new Date(2025, 0, 15, 12).getTime();
 const DATE = '2025-01-15';
 
 const strictDecode = (raw: string | null, at: number): Progress => {
@@ -212,4 +212,122 @@ test('projection failure leaves authority committed and retries from its current
   const retried = await progressAuthority.sync(NOW);
   assert.equal(retried.warning, undefined);
   assert.equal(JSON.parse(raw.value ?? '').daily.notes, 1);
+});
+
+test('replacement preserves the old save on refusal and stays successful when only the mirror fails', async () => {
+  const raw = baseRaw();
+  let refuseCommit = false;
+  let refuseMirror = false;
+  const memory = createMemoryAuthorityPersistence();
+  const store: AuthorityPersistence = {
+    transaction(mode, callback) {
+      return memory.transaction(mode, tx => callback(refuseCommit ? {
+        ...tx, putMeta: async () => { throw new Error('Replacement write denied'); },
+      } : tx));
+    },
+  };
+  const storage = () => ({
+    getItem: () => raw.value,
+    setItem: (_key: string, value: string) => {
+      if (refuseMirror) throw new Error('Mirror write denied');
+      raw.value = value;
+    },
+  });
+  const open = () => openProgress(storage, () => NOW, store);
+  const page = open();
+  await page.refresh();
+  const previous = raw.value;
+  const revision = page.persistedRevision!;
+  const progress = page.progress;
+  const replacement = { ...createProgress(NOW), xp: 800 };
+
+  refuseCommit = true;
+  assert.equal((await page.replaceProgress(revision, replacement)).ok, false);
+  assert.equal(raw.value, previous);
+  assert.equal(progress.xp, 0);
+  assert.equal(page.persistedRevision, revision);
+  refuseCommit = false;
+
+  const legacy = JSON.stringify({ xp: 4000 });
+  raw.value = legacy;
+  assert.equal((await page.replaceProgress(revision, replacement)).ok, false);
+  assert.equal(raw.value, legacy);
+  assert.equal(progress.xp, 0);
+  assert.equal(page.status.blocked, true);
+  assert.equal(page.status.recovery, true);
+  await page.refresh();
+  assert.equal(raw.value, previous);
+
+  refuseMirror = true;
+  const result = await page.replaceProgress(revision, replacement);
+  assert.ok(result.ok);
+  assert.match(result.warning ?? '', /mirror write denied/i);
+  assert.equal(page.progress, progress);
+  assert.equal(progress.xp, 800);
+  assert.equal(page.persistedRevision, revision + 1);
+  assert.equal(raw.value, previous);
+  assert.equal(page.status.blocked, true);
+
+  const reopened = open();
+  await reopened.refresh();
+  assert.equal(reopened.progress.xp, 800);
+  refuseMirror = false;
+  await reopened.refresh();
+  assert.equal(reopened.status.blocked, false);
+  assert.equal((JSON.parse(raw.value!) as Progress).xp, 800);
+});
+
+test('work queued from the synchronous baseline cannot be retagged onto a replacement', async () => {
+  const raw = baseRaw();
+  const store = createMemoryAuthorityPersistence();
+  const storage = () => ({
+    getItem: () => raw.value,
+    setItem: (_key: string, value: string) => { raw.value = value; },
+  });
+  const open = () => openProgress(storage, () => NOW, store);
+  const active = open();
+  await active.refresh();
+  const early = open();  // Read the previous generation before authority bootstrap.
+  assert.ok((await active.replaceProgress(active.persistedRevision!, { ...createProgress(NOW), xp: 900 })).ok);
+  assert.equal((await active.recovery()).records.length, 0);
+  const event = attack('before-bootstrap');
+  applyProgressMutation(early.progress, event);
+  early.save([event]);
+  await early.refresh();
+
+  assert.equal(early.status.blocked, true);
+  assert.equal(early.hasPending, true);
+  assert.equal(early.progress.daily.notes, 1);
+  const recovery = await early.recovery();
+  assert.ok(recovery.records.some(record => record.kind === 'stale-batch'));
+  assert.equal((JSON.parse(raw.value!) as Progress).daily.notes, 0);
+  assert.equal((JSON.parse(raw.value!) as Progress).xp, 900);
+});
+
+test('pre-bootstrap work rebases onto later ordinary revisions without a replacement', async () => {
+  const raw = baseRaw();
+  const store = createMemoryAuthorityPersistence();
+  const storage = () => ({
+    getItem: () => raw.value,
+    setItem: (_key: string, value: string) => { raw.value = value; },
+  });
+  const open = () => openProgress(storage, () => NOW, store);
+  const active = open();
+  const early = open();
+  await active.refresh();
+  for (const id of ['first', 'second']) {
+    const event = attack(id);
+    applyProgressMutation(active.progress, event);
+    active.save([event]);
+    await active.refresh();
+  }
+  const queued = attack('before-bootstrap');
+  applyProgressMutation(early.progress, queued);
+  early.save([queued]);
+  await early.refresh();
+
+  assert.equal(early.status.problem, false);
+  assert.equal(early.hasPending, false);
+  assert.equal(early.progress.daily.notes, 3);
+  assert.equal((JSON.parse(raw.value!) as Progress).daily.notes, 3);
 });

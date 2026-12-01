@@ -357,7 +357,8 @@ class NativeAuthorityPersistence implements AuthorityPersistence {
     callback: (transaction: AuthorityTransaction) => Promise<T> | T,
   ): Promise<T> {
     const database = await this.openDatabase();
-    const idbTransaction = database.transaction(['meta', 'recovery'], mode);
+    const idbTransaction = database.transaction(['meta', 'recovery'], mode,
+      mode === 'readwrite' ? { durability: 'strict' } : undefined);
     const metaStore = idbTransaction.objectStore('meta');
     const recoveryStore = idbTransaction.objectStore('recovery');
     const request = <V>(operation: IDBRequest<V>): Promise<V> => {
@@ -455,7 +456,7 @@ export interface ProgressAuthority {
     at?: number,
   ): Promise<
     | { ok: true; head: AuthorityView; session: number }
-    | { ok: false; reason: string }
+    | { ok: false; reason: string; conflict?: boolean }
   >;
   retire(session: number): Promise<void>;
   recoveries(): Promise<readonly RecoveryRecord[]>;
@@ -708,12 +709,12 @@ export function createProgressAuthority(options: ProgressAuthorityOptions): Prog
           candidate = makeRecovery(head, stable.raw, at, options.decode);
           await saveRecovery(transaction, meta, head, candidate);
           await transaction.putMeta(meta);
-          return { ok: false as const, reason: 'Observed stable progress has not been reconciled.' };
+          return { ok: false as const, reason: 'An older tab changed the save. Retry saving to keep its copy before restoring.', conflict: true };
         }
         if (head.blockingRecoveryIds.length || volatileRecoveries.size) {
-          return { ok: false as const, reason: 'Observed stable progress recovery is still pending.' };
+          return { ok: false as const, reason: 'Save recovery is pending. Retry saving before restoring.', conflict: true };
         }
-        if (head.revision !== expectedRevision) return { ok: false as const, reason: 'Progress revision no longer matches.' };
+        if (head.revision !== expectedRevision) return { ok: false as const, reason: 'Progress changed after you chose the backup.' };
         const normalized = options.validateReplacement(replacement, at);
         awardBadges(normalized);
         if (stable.raw === head.expectedRaw) markMirrored(head);
@@ -736,7 +737,10 @@ export function createProgressAuthority(options: ProgressAuthorityOptions): Prog
       return { ...result, head: viewFrom(result.head, at) };
     } catch (error) {
       if (candidate) addVolatile(candidate);
-      return { ok: false, reason: error instanceof Error && error.message ? error.message : 'Authority replacement failed; the old head was preserved.' };
+      return {
+        ok: false, conflict: Boolean(candidate),
+        reason: error instanceof Error && error.message ? error.message : 'The saved progress could not be replaced.',
+      };
     }
   };
 

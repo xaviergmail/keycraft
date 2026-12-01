@@ -32,7 +32,7 @@ npx playwright install chromium
 npm run test:browser
 ```
 
-The browser tests exercise coordinated saves and updates in disposable profiles on loopback `/keycraft/` origins. They simulate storage faults, an older writer, and MIDI permission requests; no native permission prompt or physical MIDI device is required. Temporary releases and browser profiles are removed at teardown.
+The browser tests exercise coordinated saves, backup restore, and updates in disposable profiles on loopback `/keycraft/` origins. They simulate storage faults, an older writer, and MIDI permission requests; no native permission prompt or physical MIDI device is required. Temporary releases and browser profiles are removed at teardown.
 
 ## Publish to GitHub Pages
 
@@ -49,11 +49,19 @@ Progress and cached voice clips stay on the browser origin where they were saved
 
 The **Guided curriculum** panel names the lesson and requirements that still need work, including exact key spellings. It also shows whether the next offer is eligible or paused after a decline.
 
-**Free Play** lets you choose a key, lesson, or full section without advancing the guided path. Lesson scores keep enharmonic spellings such as G♯ and A♭ separate. **Export progress** downloads a JSON backup; there is no in-app import. Saved progress migrates automatically on the same origin.
+**Free Play** lets you choose a key, lesson, or full section without advancing the guided path. Lesson scores keep enharmonic spellings such as G♯ and A♭ separate.
 
 Same-origin tabs save individual practice results together in IndexedDB. KeyCraft keeps a backward-readable localStorage copy for older releases. If an older tab overwrites that copy, KeyCraft can preserve a version it observes as a separate **Export save recovery** download; it cannot reconstruct writes it never saw. If saving is interrupted, keep the tab open, retry saving, or export your current progress. Exporting never marks pending progress as saved.
 
 Kokoro prepares spoken prompts in the background after a model download. If a clip isn't ready, KeyCraft tries browser speech without waiting for synthesis. Once offline practice is ready, you can reload and train without downloading the model. Instrument audio comes from your piano.
+
+## Back up or restore progress
+
+1. Choose **Export progress** to download a KeyCraft JSON backup.
+2. At **Ready to play** in the destination browser, choose **Restore progress** and open that file. Review the preview. **Export current progress** is optional.
+3. Choose **Replace progress** to replace the destination's entire save, including any unsaved progress in that tab. Cancel to keep the current save. If progress changed during preview, choose the backup again.
+
+Export and restore work offline. A file can carry progress to another browser profile or origin, but it does not merge saves or transfer voice settings, cached clips, or device connections. **Export save recovery** is for inspecting a conflicting save, not a restorable progress backup.
 
 ## Offline updates
 

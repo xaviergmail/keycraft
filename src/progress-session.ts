@@ -82,7 +82,7 @@ export function createProgressSession(
         if (session === undefined) {
           const opened = await authority.open(initialRaw, clock());
           session = opened.session;
-          generation = pending() ? opened.basisGeneration : opened.head.generation;
+          generation = pending() && opened.head.generation > 0 ? opened.basisGeneration : opened.head.generation;
           checkpoint = opened.head;
           initialRaw = undefined;
         }
@@ -105,10 +105,11 @@ export function createProgressSession(
       } catch (error) {
         const changed = checkpoint ? adopt(checkpoint) : false;
         const detail = error instanceof Error && error.message ? ` ${error.message}` : '';
+        const recovery = status.recovery || pending() || (await authority.recoveries()).length > 0;
         report({
           message: refusal ?? `Progress could not be saved. Your current work is still available to export.${detail}`,
           blocked: true, problem: true, retryable: true,
-          recovery: status.recovery || pending(),
+          recovery,
         }, changed);
       }
     }
@@ -159,7 +160,10 @@ export function createProgressSession(
       try {
         await running;
         const result = await authority.replaceProgress(expectedRevision, value, clock());
-        if (!result.ok) return result;
+        if (!result.ok) {
+          if (result.conflict) report({ message: result.reason, blocked: true, problem: true, retryable: true, recovery: true });
+          return result;
+        }
         session = result.session;
         generation = result.head.generation;
         sequence = 1;

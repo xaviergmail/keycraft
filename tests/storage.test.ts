@@ -5,6 +5,7 @@ import {
   createProgress,
   migrateProgress,
   openProgress,
+  parseProgressBackup,
   progressBackup,
 } from '../src/storage.ts';
 import type { Progress } from '../src/domain.ts';
@@ -103,6 +104,163 @@ test('loads a versioned save and exports the local-date envelope', () => {
   assert.equal(envelope.progress.xp, 9);
   assert.equal(envelope.exportedAt, new Date(FIXED_NOW).toISOString());
   assert.deepEqual(Object.keys(envelope), ['exportedAt', 'application', 'progress']);
+});
+
+test('parses a current backup without importing unrelated metadata', () => {
+  const current = migrateProgress({
+    xp: 42,
+    curriculum: {
+      courseV3: {
+        version: 3,
+        concepts: {
+          notes: {
+            recent: [true],
+            mastery: ['unaided-success'],
+            rootTraces: {
+              C: { recent: [true], mastery: ['unaided-success'] },
+              D: { recent: [false] },
+            },
+          },
+        },
+        items: {},
+        admitted: ['notes', 'm2'],
+        focus: { lessonId: 'm2', key: 'D' },
+        offerAfter: 0,
+        guidedExplained: [],
+      },
+    },
+  }, FIXED_NOW);
+  const envelope = JSON.parse(progressBackup(current, FIXED_NOW).contents) as Record<string, unknown>;
+  const exported = envelope.progress as Record<string, unknown>;
+  const curriculum = exported.curriculum as Record<string, unknown>;
+  const currentCourse = curriculum.courseV3 as Record<string, unknown>;
+  exported.voicePreferences = { engine: 'neural', clips: { audioBlob: 'not imported' } };
+  exported.session = { heldNotes: [60], nested: { transient: { value: true } } };
+  currentCourse.transient = { audio: { pcm: [1, 2, 3] } };
+  curriculum.legacyConversionNotes = { source: 'legacy', audio: 'not imported' };
+  Object.defineProperty(exported, '__proto__', {
+    configurable: true,
+    enumerable: true,
+    value: { polluted: true },
+  });
+
+  const parsed = parseProgressBackup(JSON.stringify(envelope), FIXED_NOW);
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+  const restored = parsed.preview.progress;
+  assert.equal(restored.xp, 42);
+  assert.deepEqual(course(restored).admitted, ['notes', 'm2']);
+  assert.deepEqual(course(restored).focus, { lessonId: 'm2', key: 'D' });
+  assert.deepEqual(course(restored).concepts.notes.rootTraces.C?.recent, [true]);
+  assert.deepEqual(course(restored).concepts.notes.rootTraces.D?.recent, [false]);
+  assert.equal(parsed.preview.summary.admitted, 2);
+  assert.equal(parsed.preview.summary.historyRows, 0);
+  assert.equal(parsed.preview.summary.spelledKeys, 2);
+  assert.equal(parsed.preview.summary.classified, 2);
+  assert.equal('voicePreferences' in restored, false);
+  assert.equal('session' in restored, false);
+  assert.equal('transient' in (course(restored) as unknown as Record<string, unknown>), false);
+  assert.deepEqual(restored.curriculum.legacyConversionNotes, { source: 'legacy' });
+  assert.equal(Object.prototype.hasOwnProperty.call(Object.prototype, 'polluted'), false);
+});
+
+test('parses the versionless envelope around current and legacy progress', () => {
+  const current = progressBackup(createProgress(FIXED_NOW), FIXED_NOW).contents;
+  const currentResult = parseProgressBackup(current, FIXED_NOW);
+  assert.equal(currentResult.ok, true);
+  if (currentResult.ok) assert.equal(currentResult.preview.progress.curriculum.courseV3.version, 3);
+
+  for (const [name, xp] of [['legacy-progress-v1.json', 1200], ['legacy-progress-v2.json', 1234]] as const) {
+    const result = parseProgressBackup(JSON.stringify({
+      exportedAt: new Date(FIXED_NOW).toISOString(),
+      application: 'Keycraft',
+      progress: fixture(name),
+    }), FIXED_NOW);
+    assert.equal(result.ok, true, name);
+    if (!result.ok) continue;
+    assert.equal(result.preview.progress.xp, xp, name);
+    assert.ok(result.preview.summary.admitted >= 1, name);
+    assert.ok(result.preview.progress.exerciseHistory.length > 0, name);
+    if (name === 'legacy-progress-v2.json') {
+      const restoredCourse = course(result.preview.progress);
+      assert.equal(restoredCourse.concepts['natural-minor'].rootTraces['G#']?.points, 17);
+      assert.equal(restoredCourse.concepts['natural-minor'].rootTraces.Ab?.points, 52);
+      assert.equal(result.preview.progress.bestScores['chords:practice'], 320);
+    }
+  }
+});
+
+test('rejects undecodable, versioned, malformed, and arbitrary backups', () => {
+  const envelope = JSON.parse(progressBackup(createProgress(FIXED_NOW), FIXED_NOW).contents) as Record<string, unknown>;
+  const progress = envelope.progress as Record<string, unknown>;
+  const unsupported = [
+    { ...envelope, formatVersion: 1 },
+    { ...envelope, application: 'Other app' },
+    { ...envelope, exportedAt: 'not a timestamp' },
+    { ...envelope, progress: { ...progress, formatVersion: 1 } },
+    { ...envelope, progress: { ...progress, version: 4 } },
+    { ...envelope, progress: { ...progress, xp: 'broken' } },
+    { ...envelope, exportedAt: 'Thu, 16 Jan 2025 12:00:00 GMT' },
+    { ...envelope, progress: { xp: 1, curriculum: { bogus: {} } } },
+    { ...envelope, progress: { ...progress, curriculum: [] } },
+    { ...envelope, progress: { ...progress, curriculum: { courseV4: {} } } },
+    {
+      ...envelope,
+      progress: {
+        ...progress,
+        curriculum: {
+          ...(progress.curriculum as Record<string, unknown>),
+          courseV3: {
+            ...((progress.curriculum as Record<string, unknown>).courseV3 as Record<string, unknown>),
+            version: 4,
+          },
+        },
+      },
+    },
+  ];
+  for (const value of unsupported) {
+    const result = parseProgressBackup(JSON.stringify(value), FIXED_NOW);
+    assert.equal(result.ok, false);
+    if (!result.ok) assert.equal(result.reason, 'unsupported');
+  }
+  const decoded = parseProgressBackup('{not-json', FIXED_NOW);
+  assert.equal(decoded.ok, false);
+  if (!decoded.ok) assert.equal(decoded.reason, 'decode');
+});
+
+test('reports a migration failure instead of accepting a backup whose records cannot be traversed', () => {
+  const date = new Date(FIXED_NOW).toISOString();
+  const nested = '['.repeat(32_768) + 'null' + ']'.repeat(32_768);
+  const result = parseProgressBackup(`{"exportedAt":"${date}","application":"Keycraft","progress":{"xp":1200,"legacy":${nested}}}`, FIXED_NOW);
+  assert.ok(!result.ok);
+  assert.equal(result.reason, 'migration');
+});
+
+test('awards qualifying missing badges once in a backup preview', () => {
+  const result = parseProgressBackup(JSON.stringify({
+    exportedAt: new Date(FIXED_NOW).toISOString(),
+    application: 'Keycraft',
+    progress: { xp: 500, correct: 1, attempts: 1 },
+  }), FIXED_NOW);
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.preview.progress.xp, 600);
+  assert.deepEqual(result.preview.progress.achievements, ['first']);
+});
+
+test('strictly rejects invalid authority replacement candidates', async () => {
+  let raw = JSON.stringify(createProgress(FIXED_NOW));
+  const opened = openProgress(() => ({
+    getItem: () => raw,
+    setItem: (_key: string, value: string) => { raw = value; },
+  }), () => FIXED_NOW, createMemoryAuthorityPersistence());
+  await opened.refresh();
+  const before = raw;
+  const revision = opened.persistedRevision;
+  assert.notEqual(revision, undefined);
+  const result = await opened.replaceProgress(revision!, { xp: 'broken' });
+  assert.equal(result.ok, false);
+  assert.equal(raw, before);
 });
 
 test('prefers a direct per-lesson trace over a grouped interval record', () => {
