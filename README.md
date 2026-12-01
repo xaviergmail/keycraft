@@ -25,6 +25,15 @@ npm run preview
 
 `dist/` is generated static output. Use the production preview to verify installation, offline practice, and updates; the development server does not register a service worker.
 
+Run the production Chromium regression separately from `npm test` and the Pages gate:
+
+```sh
+npx playwright install chromium
+npm run test:browser
+```
+
+It verifies updates with simulated Web MIDI permission requests in a disposable browser context and loopback `/keycraft/` origin. It does not exercise the native permission prompt or a physical device. Both temporary releases and the browser context are removed at teardown.
+
 ## Publish to GitHub Pages
 
 1. A repository administrator sets **Settings → Pages → Build and deployment → Source** to **GitHub Actions** and makes sure the `github-pages` environment allows deployments from `main`.
