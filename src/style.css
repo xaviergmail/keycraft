@@ -179,8 +179,8 @@ progress::-moz-progress-bar { background: var(--brass); }
 .section-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: .55rem; }
 .muted { color: var(--muted); }
 .error { color: var(--error); }
-.learning-path, .accuracy, .quests, .badges { padding-inline-start: 1.15rem; }
-.learning-path li, .quests li, .badges li, .accuracy li { margin-block-end: .3rem; }
+.learning-path, .accuracy, .quests, .badges, .mastery-needs { padding-inline-start: 1.15rem; }
+.learning-path li, .quests li, .badges li, .accuracy li, .mastery-needs li { margin-block-end: .3rem; }
 .learning-path [aria-current] { font-weight: 700; color: var(--focus); }
 
 .drill-strip { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .4rem .8rem; }

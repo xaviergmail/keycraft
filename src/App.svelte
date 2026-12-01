@@ -5,7 +5,7 @@
   import RunHistory from './RunHistory.svelte';
   import { answerText, exampleKeys } from './answer-display.ts';
   import { LESSONS, LESSON_BY_ID } from './catalog.ts';
-  import { CANONICAL_KEYS, KEYS, MODES, midiName, pretty } from './domain.ts';
+  import { CANONICAL_KEYS, MODES, midiName, pretty } from './domain.ts';
   import type { Difficulty, Key, Mode, RunType, Scope } from './domain.ts';
   import { Game } from './game.ts';
   import type { GameView } from './game.ts';
@@ -15,7 +15,7 @@
   import type { OfflineState } from './offline.ts';
   import { voiceCatalog } from './prompts.ts';
   import { BADGES, QUESTS, levelFor } from './results.ts';
-  import { lessonMastered } from './schedule.ts';
+  import { admissionStatus, MASTERY } from './schedule.ts';
   import { exportProgress, openProgress } from './storage.ts';
   import { createVoice } from './voice.ts';
   import type { VoiceState } from './voice.ts';
@@ -87,18 +87,20 @@
       keys: CANONICAL_KEYS.map(key => ({ key, ...progress.keyStats[key] })),
     };
   });
+  let cooldownRefresh = $state(0);
   const guidance = $derived.by(() => {
     revision;
-    const course = progress.curriculum.courseV3;
-    const last = course.admitted.at(-1)!;
-    const target = !lessonMastered(course, last) ? last : course.admitted.find(id => !lessonMastered(course, id));
-    if (!target) return 'Continue spaced review. A new lesson is offered at the end of an exercise when eligible.';
-    const roots = course.concepts[target]?.rootTraces;
-    const ready = KEYS.filter(key => {
-      const recent = roots?.[key]?.mastery.slice(-4);
-      return recent?.length === 4 && recent.every(result => result === 'unaided-success');
-    }).length;
-    return `${LESSON_BY_ID.get(target)!.title}: ${ready}/${KEYS.length} keys with four consecutive unaided clears. Earlier lessons stay in review.`;
+    cooldownRefresh;
+    return admissionStatus(progress.curriculum.courseV3, Date.now());
+  });
+  const deficientKeys = $derived(guidance.kind === 'blocked'
+    ? guidance.keys.filter(key => key.streak < MASTERY.streak) : []);
+
+  $effect(() => {
+    if (guidance.kind !== 'cooldown') return;
+    const delay = Math.min(2_147_483_647, Math.max(1, guidance.until - Date.now()));
+    const timer = setTimeout(() => { cooldownRefresh += 1; }, delay);
+    return () => clearTimeout(timer);
   });
 
   function draw() {
@@ -500,7 +502,28 @@
     <section class="panel guided" aria-labelledby="guided-title">
       <h2 id="guided-title">Guided curriculum</h2>
       <button type="button" id="start-suggested" onclick={() => start({ kind: 'guided', entry: 'suggested' })}>Start suggested drill</button>
-      <p class="muted">{guidance}</p>
+      <div class="muted" role="status">
+        {#if guidance.kind === 'blocked'}
+          <p><strong>{guidance.lesson.title}</strong> is not ready for the next lesson.</p>
+          <ul class="mastery-needs">
+            {#if guidance.score < MASTERY.score}
+              <li>Lesson score: {guidance.score}/100 ({MASTERY.score} required)</li>
+            {/if}
+            {#if guidance.recorded < MASTERY.recorded || guidance.unaided < MASTERY.unaided}
+              <li>Recent outcomes: {guidance.recorded} recorded ({MASTERY.recorded} required); {guidance.unaided} unaided successes ({MASTERY.unaided} required)</li>
+            {/if}
+            {#if deficientKeys.length}
+              <li>{MASTERY.streak} consecutive unaided clears required per key: {deficientKeys.map(({ key, streak }) => `${pretty(key)} ${streak}/${MASTERY.streak}`).join(', ')}</li>
+            {/if}
+          </ul>
+        {:else if guidance.kind === 'cooldown'}
+          <p>{guidance.next.title} is eligible for the next offer. You declined the previous offer; new offers resume after {new Date(guidance.until).toLocaleString()}.</p>
+        {:else if guidance.kind === 'ready'}
+          <p>{guidance.next.title} is eligible to be offered after the next exercise and its continuation.</p>
+        {:else}
+          <p>All lessons are admitted. {guidance.unfinished ? `Keep practicing ${guidance.unfinished.title} and reviewing earlier lessons.` : 'Guided practice continues as review.'}</p>
+        {/if}
+      </div>
       <details bind:open={pathOpen}>
         <summary>View learning path</summary>
         {#if pathOpen}

@@ -1,0 +1,20 @@
+# Tasks
+
+## 1. Shared admission evidence and gate
+
+- [x] 1.1 Add typed, non-persisted shared gate/evidence primitives in `src/schedule.ts` that report the bounded lesson score, recorded recent outcomes toward 20, separate unaided successes toward 18, each spelled key's current unaided streak, and deficient raw `Key` values; verify a unit fixture with 18 recorded and 18 unaided outcomes still reports the incomplete window without a denominator implying missing outcomes were attempted, while distinguishing `G#` from `Ab` and values such as 79/100 and 3/4.
+- [x] 1.2 Refactor `lessonMastered()` and `nextAdmission()` to consume the shared gate evidence while preserving the existing 80/100, 18-of-20, 17-key/4-streak gate, admitted-lesson focus order, curriculum order, and persisted cooldown semantics; define `ready` as eligibility at the next existing continuation/offer boundary rather than a direct-start action, and verify exhausted catalogs return no nonexistent blocker regardless of current mastery or cooldown while focus/review scheduling remains unchanged.
+- [x] 1.3 Extend `tests/schedule.test.ts` for simultaneous score and recent-outcome failures despite 17/17 keys, an 18-recorded/18-unaided short window that still fails the full window, an earlier admitted lesson broken by a missed review, independent G♯/A♭ deficiencies, cooldown versus evidence precedence and expiry, and exhausted catalogs with both mastered and unmastered admitted lessons; verify each assertion names the expected blocker/criteria, no nonexistent next lesson is blocked, and `nextAdmission()` outcomes plus focus/review scheduling do not change.
+
+## 2. Guided curriculum panel
+
+- [x] 2.1 Update `src/App.svelte` to consume the schedule-owned status and render semantic accessible text/lists for the current blocker, every failed criterion with threshold and observed value, and each deficient spelling through the existing `pretty()` convention; report recorded outcomes toward 20 separately from unaided successes toward 18 with actual/required labels, including a sub-20 case, and describe `ready` as eligible at the next existing exercise continuation/offer boundary (not a direct-start action), so the panel no longer emits a misleading 17/17-ready message or duplicates gate calculations.
+- [x] 2.2 Add a presentation-only refresh at a displayed future cooldown expiry, with lifecycle cleanup, so the panel transitions from active suppression to current ready/evidence status without changing `offerAfter`, issuing a new offer, or requiring a lingering expired warning; verify a fixed wall-clock fixture re-evaluates current evidence.
+- [x] 2.3 Verify the actual guided panel in the running app using deterministic progress fixtures: an 18-recorded/18-unaided short window with both counts visible alongside any other blockers, 17/17 with score/recent failures, an earlier missed-review blocker, G♯ versus A♭, active and expired cooldown, a ready next lesson, and exhausted catalogs with mastered and unmastered admitted lessons; inspect the rendered accessible text and confirm no scoring, focus/review, offer-timing, or enrollment behavior changes.
+
+## 3. Guided-flow regression checks
+
+- [x] 3.1 Reuse the existing `tests/game.test.ts` coverage around both guided entry points to confirm accepted offers still enroll in order, declined offers persist the ten-minute cooldown, and the new explanation does not alter round scoring or offer timing; add only missing assertions for the next-boundary eligibility/cooldown contract when existing tests do not already cover them.
+- [x] 3.2 Run the targeted schedule/game tests and the project type/UI check after implementation, recording that the shared evidence (including separate short-window recorded/unaided counts), panel states, and existing guided flows pass together without new storage fields or migration work.
+
+Verified under Node 24: `npm run check` and all 16 schedule/game tests passed. Chromium verified eight rendered guidance states, including cooldown expiry without changing the saved timestamp or opening an offer.

@@ -12,6 +12,14 @@ import { due, recallWeight } from './record.ts';
 const REVIEW_BLOCK = 3;
 const OFFER_COOLDOWN = 10 * 60_000;
 
+export const MASTERY = { score: 80, recorded: 20, unaided: 18, streak: 4 } as const;
+
+type AdmissionStatus =
+  | { kind: 'blocked'; lesson: Lesson; score: number; recorded: number; unaided: number; keys: { key: Key; streak: number }[] }
+  | { kind: 'cooldown'; next: Lesson; until: number }
+  | { kind: 'ready'; next: Lesson }
+  | { kind: 'exhausted'; unfinished?: Lesson };
+
 function presentedAt(trace: Trace | undefined): number | undefined {
   if (!trace) return undefined;
   const asked = Number.isFinite(trace.lastAsked) ? trace.lastAsked : undefined;
@@ -37,10 +45,6 @@ function traceFor(course: Course, lessonId: string, key: Key): Trace | undefined
   return course.concepts[lessonId]?.rootTraces?.[key];
 }
 
-function lessonNeedsWork(course: Course, lessonId: string): boolean {
-  return !lessonMastered(course, lessonId);
-}
-
 function validAdmitted(course: Course): readonly string[] {
   const result: string[] = [];
   const seen = new Set<string>();
@@ -55,9 +59,9 @@ function validAdmitted(course: Course): readonly string[] {
 }
 
 function focusLesson(course: Course, admitted: readonly string[]): string | undefined {
-  const newest = admitted.at(-1);
-  if (newest !== undefined && lessonNeedsWork(course, newest)) return newest;
-  return admitted.find((id) => lessonNeedsWork(course, id));
+  const newest = admitted.findLast(id => LESSON_BY_ID.has(id));
+  if (newest !== undefined && !lessonMastered(course, newest)) return newest;
+  return admitted.find(id => LESSON_BY_ID.has(id) && !lessonMastered(course, id));
 }
 
 function keyHasObservation(trace: Trace | undefined): boolean {
@@ -70,7 +74,7 @@ function focusKey(course: Course, lessonId: string): Key {
   const observed = traces.some(({ trace }) => keyHasObservation(trace));
   if (!observed && lesson?.starterKey !== undefined) return lesson.starterKey;
 
-  const deficient = traces.filter(({ trace }) => unaidedStreak(trace) < 4);
+  const deficient = traces.filter(({ trace }) => unaidedStreak(trace) < MASTERY.streak);
   const pool = deficient.length > 0 ? deficient : traces;
   const sorted = [...pool].sort((left, right) => {
     const leftAt = presentedAt(left.trace) ?? Number.NEGATIVE_INFINITY;
@@ -143,15 +147,30 @@ export function rotation(lessonIds: readonly string[]): Selection[] {
   return result;
 }
 
+function lessonScore(lesson: Trace | undefined): number {
+  return lesson && Number.isFinite(lesson.points) ? Math.min(100, Math.max(0, lesson.points)) : 0;
+}
+
+function recordedOutcomes(lesson: Trace | undefined): number {
+  return Math.min(MASTERY.recorded, lesson?.mastery.length ?? 0);
+}
+
+function unaidedOutcomes(lesson: Trace | undefined, recorded: number): number {
+  if (!lesson) return 0;
+  let unaided = 0;
+  for (let i = lesson.mastery.length - recorded; i < lesson.mastery.length; i += 1) {
+    if (lesson.mastery[i] === 'unaided-success') unaided += 1;
+  }
+  return unaided;
+}
+
 /** A lesson is mastered only when visible score, global recall, and every spelling pass. */
 export function lessonMastered(course: Course, id: string): boolean {
   const lesson = course.concepts[id];
-  if (!lesson) return false;
-  const points = Number.isFinite(lesson.points) ? Math.min(100, Math.max(0, lesson.points)) : 0;
-  if (points < 80) return false;
-  const recent = lesson.mastery.slice(-20);
-  if (recent.length < 20 || recent.filter((outcome) => outcome === 'unaided-success').length < 18) return false;
-  return KEYS.every((key) => unaidedStreak(lesson.rootTraces?.[key]) >= 4);
+  if (!lesson || lessonScore(lesson) < MASTERY.score) return false;
+  const recorded = recordedOutcomes(lesson);
+  if (recorded < MASTERY.recorded || unaidedOutcomes(lesson, recorded) < MASTERY.unaided) return false;
+  return KEYS.every(key => unaidedStreak(lesson.rootTraces?.[key]) >= MASTERY.streak);
 }
 
 /** Select a focus/review pair for one 1-based guided round. */
@@ -190,15 +209,30 @@ function nextLessonIndex(course: Course): number {
   return index;
 }
 
-function gateMastered(course: Course): boolean {
-  const admitted = (course.admitted ?? []).filter((id) => LESSON_BY_ID.has(id));
-  return admitted.every((id) => lessonMastered(course, id));
+function coolingDown(course: Course, now: number): boolean {
+  return Number.isFinite(course.offerAfter) && now < course.offerAfter;
+}
+
+/** Explain the current gate without issuing or scheduling an offer. */
+export function admissionStatus(course: Course, now: number): AdmissionStatus {
+  const next = LESSONS[nextLessonIndex(course)];
+  const blocker = focusLesson(course, course.admitted ?? []);
+  const lesson = blocker === undefined ? undefined : LESSON_BY_ID.get(blocker);
+  if (!next) return { kind: 'exhausted', unfinished: lesson };
+  if (lesson) {
+    const trace = course.concepts[lesson.id];
+    const recorded = recordedOutcomes(trace);
+    return {
+      kind: 'blocked', lesson, score: lessonScore(trace), recorded, unaided: unaidedOutcomes(trace, recorded),
+      keys: KEYS.map(key => ({ key, streak: unaidedStreak(trace?.rootTraces?.[key]) })),
+    };
+  }
+  return coolingDown(course, now) ? { kind: 'cooldown', next, until: course.offerAfter } : { kind: 'ready', next };
 }
 
 /** Return the next ordered lesson only when the current full-path gate is clear. */
 export function nextAdmission(course: Course, now: number): Lesson | undefined {
-  if (Number.isFinite(course.offerAfter) && now < course.offerAfter) return undefined;
-  if (!gateMastered(course)) return undefined;
+  if (coolingDown(course, now) || focusLesson(course, course.admitted ?? []) !== undefined) return undefined;
   return LESSONS[nextLessonIndex(course)];
 }
 

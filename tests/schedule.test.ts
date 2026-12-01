@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { LESSONS } from '../src/catalog.ts';
-import { acceptAdmission, declineAdmission, lessonMastered, nextAdmission, rotation, selectGuided } from '../src/schedule.ts';
+import { acceptAdmission, admissionStatus, declineAdmission, lessonMastered, nextAdmission, rotation, selectGuided } from '../src/schedule.ts';
 import { KEYS, type Course, type LessonTrace, type Trace } from '../src/domain.ts';
 
 function trace(overrides: Partial<Trace> = {}): Trace {
@@ -53,6 +53,45 @@ test('mastery requires score, twenty outcomes, and every spelled key streak', ()
   assert.equal(lessonMastered(current, 'notes'), false);
 });
 
+test('admission evidence separates missing outcomes from unaided successes and score', () => {
+  const current = course();
+  const notes = masteredLesson();
+  current.concepts.notes = notes;
+  notes.points = 79;
+  notes.mastery = [...Array<Trace['mastery'][number]>(17).fill('unaided-success'), 'miss', 'miss', 'miss'];
+  const status = admissionStatus(current, 10);
+  assert.equal(status.kind, 'blocked');
+  assert.equal(status.score, 79);
+  assert.equal(status.recorded, 20);
+  assert.equal(status.unaided, 17);
+  assert.ok(status.keys.every(entry => entry.streak >= 4));
+  notes.points = 80;
+  notes.mastery = Array(18).fill('unaided-success');
+  const short = admissionStatus(current, 10);
+  assert.equal(short.kind, 'blocked');
+  assert.equal(short.recorded, 18);
+  assert.equal(short.unaided, 18);
+  assert.equal(nextAdmission(current, 10), undefined);
+});
+
+test('decline cooldown only hides eligible offers and expires without admission', () => {
+  const current = course();
+  current.concepts.notes = masteredLesson();
+  declineAdmission(current, 100);
+  const status = admissionStatus(current, 101);
+  assert.equal(status.kind, 'cooldown');
+  assert.equal(status.next.id, 'm2');
+  assert.equal(status.until, 600_100);
+  assert.equal(nextAdmission(current, 101), undefined);
+  const expired = admissionStatus(current, status.until);
+  assert.equal(expired.kind, 'ready');
+  assert.equal(nextAdmission(current, status.until), expired.next);
+  assert.deepEqual(current.admitted, ['notes']);
+  current.concepts.notes.points = 79;
+  assert.equal(admissionStatus(current, 101).kind, 'blocked');
+  assert.equal(admissionStatus(current, status.until).kind, 'blocked');
+});
+
 test('guided focus starts at a starter key, then leaves a distinct due review slot', () => {
   const current = course(['notes', 'major']);
   current.concepts.notes = masteredLesson();
@@ -92,6 +131,14 @@ test('a miss in an earlier admission blocks the next offer without removing the 
   assert.equal(nextAdmission(current, 11), undefined);
   assert.deepEqual(selectGuided(current, 1, 11), { lessonId: 'notes', key: 'G#', role: 'focus' });
   assert.deepEqual(current.admitted, ['notes', 'm2']);
+  const blocker = admissionStatus(current, 11);
+  assert.equal(blocker.kind, 'blocked');
+  assert.equal(blocker.lesson.id, 'notes');
+  assert.deepEqual(blocker.keys.filter(entry => entry.streak < 4), [{ key: 'G#', streak: 0 }]);
+  current.concepts.notes.rootTraces.Ab!.mastery.pop();
+  const both = admissionStatus(current, 11);
+  assert.equal(both.kind, 'blocked');
+  assert.deepEqual(both.keys.filter(entry => entry.streak < 4), [{ key: 'G#', streak: 0 }, { key: 'Ab', streak: 3 }]);
 });
 
 test('a finished path continues reviewing without offering a nonexistent lesson', () => {
@@ -101,4 +148,12 @@ test('a finished path continues reviewing without offering a nonexistent lesson'
   current.concepts[last].rootTraces.C!.lastAsked = 1;
   assert.equal(nextAdmission(current, 10), undefined);
   assert.deepEqual(selectGuided(current, 1, 10), { lessonId: last, key: 'C', role: 'review' });
+  assert.deepEqual(admissionStatus(current, 10), { kind: 'exhausted', unfinished: undefined });
+  current.concepts[last].rootTraces.C!.mastery.pop();
+  declineAdmission(current, 10);
+  const unfinished = admissionStatus(current, 11);
+  assert.equal(unfinished.kind, 'exhausted');
+  assert.equal(unfinished.unfinished?.id, last);
+  assert.equal(nextAdmission(current, 11), undefined);
+  assert.equal(selectGuided(current, 1, 11).role, 'focus');
 });

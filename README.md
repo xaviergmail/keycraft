@@ -47,6 +47,8 @@ Progress and cached voice clips stay on the browser origin where they were saved
 
 **Just Practice** and **Start suggested drill** mix focus practice with earlier material that is due for review. A new lesson is offered after every admitted lesson meets the mastery gate, including four consecutive unaided clears in each of its 17 spelled keys. Hints and worked examples help you learn but don't count toward independent recall.
 
+The **Guided curriculum** panel names the lesson and requirements that still need work, including exact key spellings. It also shows whether the next offer is eligible or paused after a decline.
+
 **Free Play** lets you choose a key, lesson, or full section without advancing the guided path. Lesson scores keep enharmonic spellings such as G♯ and A♭ separate. **Export progress** downloads a JSON backup; there is no in-app import. Saved progress migrates automatically on the same origin.
 
 Kokoro prepares spoken prompts in the background after a model download. If a clip isn't ready, KeyCraft tries browser speech without waiting for synthesis. Once offline practice is ready, you can reload and train without downloading the model. Instrument audio comes from your piano.
