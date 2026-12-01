@@ -1,19 +1,21 @@
 import { answerText } from './answer-display.ts';
 import { LESSON_BY_ID } from './catalog.ts';
 import type { Lesson } from './catalog.ts';
-import { MODES, pretty } from './domain.ts';
+import { localDate, MODES, pretty } from './domain.ts';
 import type { Progress, Prompt, RoundScore, RunScore, ScheduledSelection, Scope, Selection, StandaloneSettings } from './domain.ts';
 import { Answer } from './evaluate.ts';
 import type { Verdict } from './evaluate.ts';
+import { applyProgressMutation, type ProgressMutation, type RoundOutcomeMutation } from './progress-events.ts';
 import { choosePrompt, chooseStandaloneKey, lessonPrompts, previewPrompt, previewSpeech, standalonePrompts } from './prompts.ts';
-import { ensureKey, ensureLesson, finishRound, present, recall, recordMistake, roundScore, runScore } from './record.ts';
-import { awardBadges, challengeAttack, challengeClear, claimDaily, finishExercise, refreshDaily } from './results.ts';
+import { ensureKey, ensureLesson, finishRound, promptIdentity, recall, recordMistake, roundScore, runScore, type RoundMutationDraft } from './record.ts';
+import { refreshDaily, summarizeExercise } from './results.ts';
 import type { Summary } from './results.ts';
-import { acceptAdmission, declineAdmission, nextAdmission, rotation, selectGuided } from './schedule.ts';
+import { nextAdmission, rotation, selectGuided } from './schedule.ts';
 
 const HINT_DELAY = 6_000;
 const TRANSITION = 850;
 const DAY = 86_400_000;
+let nextGameSession = 0;
 const systemClock = { wall: () => Date.now(), mono: () => performance.now() };
 
 type Phase = 'ready' | 'teaching' | 'playing' | 'feedback' | 'summary' | 'advance';
@@ -41,6 +43,7 @@ interface Example {
 
 interface Round {
   prompt: Prompt;
+  attempt: string;
   role?: ScheduledSelection['role'];
   answer: Answer;
   score: RoundScore;
@@ -77,7 +80,7 @@ interface Exercise {
 
 interface Hooks {
   changed: () => void;
-  save: () => void;
+  save: (events: readonly ProgressMutation[]) => void;
   clearVirtual: () => void;
   speech: (text?: string, next?: string) => void;
 }
@@ -142,14 +145,21 @@ export class Game {
   #lastNote?: number;
   #hidden = false;
   #speaking = false;
-  #dirty = false;
+  #guidedStarted = false;
+  #sessionId = ++nextGameSession;
+  #eventIndex = 0;
+  #roundIndex = 0;
+  #pending: ProgressMutation[] = [];
 
   constructor(progress: Progress, hooks: Hooks, clock = systemClock, random = Math.random) {
     this.progress = progress;
     this.#hooks = hooks;
     this.#clock = clock;
     this.#random = random;
-    this.#savedFocus = progress.curriculum.courseV3.focus;
+  }
+
+  resetSavedFocus() {
+    this.#savedFocus = this.progress.curriculum.courseV3.focus;
   }
 
   get phase(): Phase {
@@ -179,6 +189,10 @@ export class Game {
   start(scope: Scope, admittedFocus?: Selection) {
     this.#retire();
     const course = this.progress.curriculum.courseV3;
+    if (scope.kind === 'guided' && !this.#guidedStarted) {
+      this.#savedFocus = course.focus;
+      this.#guidedStarted = true;
+    }
     const guided = scope.kind === 'guided'
       ? admittedFocus ? { ...admittedFocus, role: 'focus' as const } : selectGuided(course, 1, this.#clock.wall(), this.#savedFocus)
       : undefined;
@@ -216,12 +230,18 @@ export class Game {
 
   input(event: { kind: 'attack' | 'release'; note: number }) {
     const now = this.#clock.mono();
+    const wall = this.#clock.wall();
     const phase = this.phase;
     if (event.kind === 'attack') {
       this.#lastNote = event.note;
-      if (phase !== 'teaching' && phase !== 'summary' && phase !== 'advance') {
-        challengeAttack(this.progress, this.#clock.wall());
-        this.#dirty = true;
+      if (phase === 'ready' || phase === 'playing' || phase === 'feedback') {
+        this.#queue({
+          kind: 'note-attack',
+          id: this.#nextEventId(),
+          at: wall,
+          date: localDate(wall),
+          phase,
+        });
       }
     }
     const answer = this.#activeAnswer();
@@ -295,10 +315,15 @@ export class Game {
     if (!s?.offer || s.scope.kind !== 'guided') return;
     const course = this.progress.curriculum.courseV3;
     const now = this.#clock.wall();
-    const accepted = accept && acceptAdmission(course, s.offer.id, now);
-    if (!accept) declineAdmission(course, now);
-    this.#dirty = true;
-    this.start(s.scope, accepted ? course.focus : undefined);
+    if (accept) {
+      const wasAdmitted = course.admitted.includes(s.offer.id);
+      this.#queue({ kind: 'admission', id: this.#nextEventId(), at: now, lessonId: s.offer.id, action: 'accept' });
+      const accepted = !wasAdmitted && course.admitted.includes(s.offer.id);
+      this.start(s.scope, accepted ? course.focus : undefined);
+    } else {
+      this.#queue({ kind: 'cooldown', id: this.#nextEventId(), at: now, lessonId: s.offer.id });
+      this.start(s.scope);
+    }
   }
 
   setHidden(hidden: boolean) {
@@ -322,13 +347,13 @@ export class Game {
   replay() { this.#speak(); }
 
   maintenance() {
-    if (refreshDaily(this.progress, this.#clock.wall())) this.#dirty = true;
-    if (awardBadges(this.progress)) this.#dirty = true;
+    refreshDaily(this.progress, this.#clock.wall());
     this.#notify();
   }
 
   claimReward() {
-    if (claimDaily(this.progress, this.#clock.wall())) this.#dirty = true;
+    const now = this.#clock.wall();
+    this.#queue({ kind: 'daily-claim', id: this.#nextEventId(), at: now, date: localDate(now) });
     this.maintenance();
   }
 
@@ -372,10 +397,45 @@ export class Game {
     this.#notify();
   }
 
+  #nextEventId(): string {
+    return `${this.#sessionId}:0:${this.#eventIndex++}`;
+  }
+
+  #queue(event: ProgressMutation): void {
+    applyProgressMutation(this.progress, event);
+    this.#pending.push(event);
+  }
+
+  #queueRoundMutation(round: Round, draft: RoundMutationDraft): void {
+    const event: RoundOutcomeMutation = {
+      kind: 'round-outcome',
+      id: this.#nextEventId(),
+      attempt: `${round.attempt}:${draft.phase}`,
+      phase: draft.phase,
+      at: draft.at,
+      date: localDate(draft.at),
+      prompt: promptIdentity(draft.prompt),
+      cleared: draft.cleared,
+      firstTry: draft.firstTry,
+      recovered: draft.recovered,
+      assisted: draft.assisted,
+      manualHint: draft.manualHint,
+      points: draft.points,
+      xp: draft.xp,
+      bestCombo: draft.bestCombo,
+      ...(draft.outcome === undefined ? {} : { outcome: draft.outcome }),
+      ...(draft.mastery === undefined ? {} : { mastery: draft.mastery }),
+      ...(draft.responseMs === undefined ? {} : { responseMs: draft.responseMs }),
+      ...(draft.timingPrimary === undefined ? {} : { timingPrimary: draft.timingPrimary }),
+      ...(draft.timing === undefined ? {} : { timing: draft.timing.map(sample => ({ ...sample })) }),
+    };
+    this.#queue(event);
+  }
+
   #notify() {
-    if (this.#dirty) {
-      this.#dirty = false;
-      this.#hooks.save();
+    if (this.#pending.length) {
+      const events = Object.freeze(this.#pending.splice(0));
+      this.#hooks.save(events);
     }
     this.#hooks.changed();
   }
@@ -440,7 +500,6 @@ export class Game {
         return trace?.attempts ?? 0;
       };
       prompt = choosePrompt(lessonPrompts(selection.lessonId, selection.key), this.#random, previous, exposure);
-      if (scheduled?.role === 'focus') course.focus = { lessonId: selection.lessonId, key: selection.key };
     } else if (scope.kind === 'standalone') {
       const { key, difficulty } = this.settings;
       const center = key === 'auto' ? chooseStandaloneKey(scope.mode, difficulty, this.progress.keyStats, this.#random, previous) : key;
@@ -448,8 +507,20 @@ export class Game {
     } else throw new Error('A curriculum scope has no lesson or key');
 
     const r: Round = {
-      prompt, role: scheduled?.role, answer: new Answer(prompt), score: roundScore(), clock: new PlayingTime(), notes: [],
-      activityAt: 0, timingInvalid: this.#hidden, assisted: false, manualHint: false, hint: false, message: '', error: false,
+      prompt,
+      attempt: `${this.#sessionId}:round:${++this.#roundIndex}`,
+      role: scheduled?.role,
+      answer: new Answer(prompt),
+      score: roundScore(),
+      clock: new PlayingTime(),
+      notes: [],
+      activityAt: 0,
+      timingInvalid: this.#hidden,
+      assisted: false,
+      manualHint: false,
+      hint: false,
+      message: '',
+      error: false,
     };
     if (prompt.lessonId) {
       const keyTrace = ensureKey(course, prompt.lessonId, prompt.key);
@@ -459,16 +530,26 @@ export class Game {
       const explained = keyTrace.explainedAt ?? introTrace.explainedAt ?? 0;
       const refresher = (keyTrace.lastAnswered ?? 0) > explained && now - explained >= DAY &&
         keyTrace.recent.slice(-8).filter(result => !result).length >= 2 && recall(keyTrace, now) < 0.25;
-      if (firstGuided || firstExposure || refresher) {
+      const explanation = firstGuided || firstExposure || refresher
+        ? {
+            key: true,
+            ...(firstGuided || firstExposure ? { lesson: true } : {}),
+            ...(firstGuided ? { guidedLesson: prompt.lessonId } : {}),
+          }
+        : undefined;
+      if (explanation) {
         r.teaches = firstGuided || firstExposure ? 'New concept' : 'Concept refresher';
         r.teaching = example(prompt);
         r.assisted = true;
-        keyTrace.explainedAt = now;
-        if (firstGuided || firstExposure) introTrace.explainedAt = now;
-        if (firstGuided) course.guidedExplained.push(prompt.lessonId);
       }
-      present(this.progress, prompt, now);
-      this.#dirty = true;
+      this.#queue({
+        kind: 'presentation',
+        id: this.#nextEventId(),
+        at: now,
+        prompt: promptIdentity(prompt),
+        ...(selection && scheduled?.role === 'focus' ? { focus: { lessonId: selection.lessonId, key: selection.key } } : {}),
+        ...(explanation === undefined ? {} : { explanation }),
+      });
       s.tested.add(prompt.lessonId);
     }
     s.round = r;
@@ -508,9 +589,16 @@ export class Game {
   #judgeMistake(skipped = false): number {
     const s = this.#session!;
     const r = s.round!;
-    const penalty = recordMistake(this.progress, r.prompt, s.score, r.score, this.#clock.wall(), skipped);
+    const penalty = recordMistake(
+      this.progress,
+      r.prompt,
+      s.score,
+      r.score,
+      this.#clock.wall(),
+      skipped,
+      draft => this.#queueRoundMutation(r, draft),
+    );
     if (s.arcade) s.hearts -= 1;
-    this.#dirty = true;
     return penalty;
   }
 
@@ -526,17 +614,19 @@ export class Game {
     const r = s.round!;
     const wall = this.#clock.wall();
     const result = finishRound(this.progress, r.prompt, s.score, r.score, {
-      now: wall, cleared, arcade: s.arcade, assisted: r.assisted, manualHint: r.manualHint,
+      now: wall,
+      cleared,
+      arcade: s.arcade,
+      assisted: r.assisted,
+      manualHint: r.manualHint,
       timing: { elapsed: r.clock.elapsed(now), notes: r.notes, invalid: r.timingInvalid },
+      onMutation: draft => this.#queueRoundMutation(r, draft),
     });
     if (!result) return;
-    if (cleared) challengeClear(this.progress, r.prompt.mode, wall);
-    awardBadges(this.progress);
-    this.#dirty = true;
     r.error = !cleared;
     if (cleared) {
       const status = result.recovered ? 'Recovered' : r.assisted ? 'Assisted clear' : 'Clean';
-      const scoped = r.prompt.lessonId ? this.progress.curriculum.courseV3.concepts[r.prompt.lessonId].rootTraces[r.prompt.key] : undefined;
+      const scoped = r.prompt.lessonId ? this.progress.curriculum.courseV3.concepts[r.prompt.lessonId]?.rootTraces[r.prompt.key] : undefined;
       r.message = `${status}. +${result.points} pts · +${result.xp} XP${scoped ? ` · ${pretty(r.prompt.key)} score ${scoped.points}%` : ''}.`;
     } else r.message = `${message ?? 'Not cleared.'} Answer: ${answerText(r.prompt)}.`;
     r.transitionAt = now + TRANSITION;
@@ -545,8 +635,25 @@ export class Game {
   }
 
   #summarize(s: Exercise) {
-    s.summary = finishExercise(this.progress, s.scoreKey, s.label, s.total, s.score, s.tested);
-    this.#dirty = true;
+    s.summary = summarizeExercise(this.progress, s.scoreKey, s.label, s.total, s.score);
+    this.#queue({
+      kind: 'exercise-summary',
+      id: this.#nextEventId(),
+      at: this.#clock.wall(),
+      scopeKey: s.scoreKey,
+      label: s.label,
+      planned: s.total,
+      score: {
+        points: s.score.points,
+        xp: s.score.xp,
+        clears: s.score.clears,
+        errors: s.score.errors,
+        skips: s.score.skips,
+        bestCombo: s.score.bestCombo,
+        responseSamples: [...s.score.responseSamples],
+      },
+      tested: [...s.tested],
+    });
     const admitted = s.scope.kind === 'guided' ? this.progress.curriculum.courseV3.admitted : undefined;
     s.preview = example(previewPrompt(s.summary.number, admitted, this.#random));
     this.#hooks.clearVirtual();

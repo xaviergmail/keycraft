@@ -11,9 +11,10 @@ import {
   type Trace,
 } from './domain.ts';
 import { LESSONS, LESSON_BY_ID } from './catalog.ts';
+import { createProgressAuthority, GENERATION_FIELD, SAVE_KEY, type AuthorityPersistence } from './progress-authority.ts';
+import { createProgressSession } from './progress-session.ts';
 import { blankTrace } from './record.ts';
-
-export const SAVE_KEY = 'keycraft-midi-arcade-v1';
+import { awardBadges } from './results.ts';
 
 const HALF_LIFE = 45 * 60 * 1000;
 const DEFAULT_LATENCY_SLOPE = 1.75;
@@ -600,70 +601,56 @@ const defaultStorage = (): StorageLike => {
   return globalThis.localStorage;
 };
 
-export function openProgress(
-  getStorage: () => Pick<Storage, 'getItem' | 'setItem'> = defaultStorage,
-  now?: number,
-): { progress: Progress; save: () => boolean; readonly error: string | null } {
-  const at = clockValue(now);
-  let error: string | null = null;
-  let canSave = true;
-  let progress = createProgress(at);
-  try {
-    const storage = getStorage();
-    if (!storage || typeof storage.getItem !== 'function' || typeof storage.setItem !== 'function') {
-      throw new Error('Browser storage is unavailable');
-    }
-    const raw = storage.getItem(SAVE_KEY);
-    if (raw !== null) {
-      let decoded: unknown = undefined;
-      try {
-        decoded = JSON.parse(raw);
-      } catch {
-        canSave = false;
-        error = 'Saved progress could not be decoded; the original value was left untouched.';
-      }
-      if (canSave) {
-        if (!isRecord(decoded) || !hasProgressFields(decoded)) {
-          canSave = false;
-          error = 'Saved progress is unsupported; the original value was left untouched.';
-        } else {
-          try {
-            progress = normalizeProgress(decoded, at);
-          } catch {
-            canSave = false;
-            error = 'Saved progress could not be migrated; the original value was left untouched.';
-          }
-        }
-      }
-    }
-    const save = (): boolean => {
-      if (!canSave) return false;
-      try {
-        storage.setItem(SAVE_KEY, JSON.stringify(progress));
-        return true;
-      } catch {
-        error = 'Progress could not be saved; the previous value was left untouched.';
-        canSave = false;
-        return false;
-      }
-    };
-    return {
-      progress,
-      save,
-      get error(): string | null { return error; },
-    };
-  } catch (cause) {
-    error = `Browser storage is unavailable${cause instanceof Error && cause.message ? `: ${cause.message}` : '.'}`;
-    canSave = false;
-    return {
-      progress,
-      save: () => {
-        canSave = false;
-        return false;
-      },
-      get error(): string | null { return error; },
-    };
+function normalizeSavedProgress(value: unknown, at: number): Progress {
+  if (!isRecord(value) || !hasProgressFields(value)) {
+    throw new Error('Saved progress is unsupported; the original value was left untouched.');
   }
+  const course = isRecord(value.curriculum) ? value.curriculum.courseV3 : undefined;
+  if (course !== undefined && (!isRecord(course) || course.version !== 3)) {
+    throw new Error('Saved progress uses an unsupported course version.');
+  }
+  try {
+    const progress = normalizeProgress(value, at);
+    delete progress[GENERATION_FIELD];
+    return progress;
+  } catch {
+    throw new Error('Saved progress could not be migrated; the original value was left untouched.');
+  }
+}
+
+function decodeSavedProgress(raw: string | null, at: number): Progress {
+  if (raw === null) return createProgress(at);
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    throw new Error('Saved progress could not be decoded; the original value was left untouched.');
+  }
+  return normalizeSavedProgress(value, at);
+}
+
+export function openProgress(
+  getStorage: () => StorageLike = defaultStorage,
+  clock = Date.now,
+  persistence?: AuthorityPersistence,
+) {
+  let raw: string | null | undefined;
+  let progress: Progress;
+  let error: string | undefined;
+  const at = clock();
+  try {
+    raw = getStorage().getItem(SAVE_KEY);
+    progress = decodeSavedProgress(raw, at);
+    awardBadges(progress);
+  } catch (cause) {
+    error = cause instanceof Error ? cause.message : 'Browser storage is unavailable.';
+    progress = createProgress(at);
+  }
+  const authority = createProgressAuthority({
+    getStorage, decode: decodeSavedProgress, validateReplacement: normalizeSavedProgress,
+    indexedDB: persistence,
+  });
+  return createProgressSession(progress, raw, error, authority, clock);
 }
 
 const exportSafeValue = (value: unknown, key?: string, seen = new WeakSet<object>()): unknown => {
@@ -706,7 +693,18 @@ export function progressBackup(progress: Progress, now?: number): { filename: st
 }
 
 export function exportProgress(progress: Progress, now?: number): void {
-  const backup = progressBackup(progress, now);
+  downloadBackup(progressBackup(progress, now));
+}
+
+export function exportSaveRecovery(recovery: unknown): void {
+  const at = Date.now();
+  downloadBackup({
+    filename: `keycraft-save-recovery-${localDate(at)}.json`,
+    contents: JSON.stringify({ application: 'Keycraft', exportedAt: isoTimestamp(at), recovery }, null, 2),
+  });
+}
+
+function downloadBackup(backup: { filename: string; contents: string }): void {
   if (typeof document === 'undefined') return;
   try {
     const blob = new Blob([backup.contents], { type: 'application/json' });

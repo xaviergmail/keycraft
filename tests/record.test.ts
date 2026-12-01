@@ -6,12 +6,14 @@ import {
   due,
   finishRound,
   present,
+  promptIdentity,
   recall,
   recordMistake,
   roundScore,
   runScore,
 } from '../src/record.ts';
-import type { Course, Key, Progress, Prompt, Tone } from '../src/domain.ts';
+import { applyProgressMutation, selectDaily, type DailyLedger, type ProgressMutation } from '../src/progress-events.ts';
+import { localDate, type Course, type Key, type Progress, type Prompt, type Tone } from '../src/domain.ts';
 
 const keyPc: Record<Key, number> = {
   C: 0, 'C#': 1, D: 2, 'D#': 3, E: 4, F: 5, 'F#': 6, G: 7, 'G#': 8, A: 9, 'A#': 10, B: 11,
@@ -173,4 +175,72 @@ test('rejects hidden, non-monotonic, and outlier timing without rejecting the cl
   assert.equal(awards?.responseMs, undefined);
   assert.deepEqual(run.responseSamples, []);
   assert.equal(state.responseTimes['notes:target:2']?.length, 5);
+});
+
+test('semantic miss commits immediately and a later clear does not duplicate mastery', () => {
+  const state = progress();
+  const p = prompt('D', 'semantic-item');
+  const identity = promptIdentity(p);
+  const daily: DailyLedger = {};
+  const at = Date.UTC(2026, 0, 1, 12);
+  const miss: ProgressMutation = {
+    kind: 'round-outcome',
+    id: 'session:1:0',
+    attempt: 'round-1:miss',
+    phase: 'miss',
+    at,
+    date: localDate(at),
+    prompt: identity,
+    cleared: false,
+    firstTry: false,
+    recovered: false,
+    assisted: false,
+    manualHint: false,
+    outcome: 'miss',
+    mastery: 'miss',
+    points: 0,
+    xp: 0,
+    bestCombo: 0,
+  };
+  applyProgressMutation(state, miss, daily);
+  assert.deepEqual(state.curriculum.courseV3.concepts['natural-minor']?.mastery, ['miss']);
+  assert.equal(state.attempts, 0);
+
+  const clear: ProgressMutation = {
+    ...miss,
+    id: 'session:1:1',
+    attempt: 'round-1:terminal',
+    phase: 'terminal',
+    cleared: true,
+    recovered: true,
+    outcome: 'miss',
+    mastery: undefined,
+    points: 0,
+    bestCombo: 0,
+  };
+  applyProgressMutation(state, clear, daily);
+  assert.deepEqual(state.curriculum.courseV3.concepts['natural-minor']?.mastery, ['miss']);
+  assert.equal(state.attempts, 1);
+  assert.equal(state.correct, 1);
+  assert.equal(daily[localDate(at)]?.rounds, 1);
+});
+
+test('captured daily dates stay separate when a late attack arrives', () => {
+  const state = progress();
+  const daily: DailyLedger = {};
+  const todayAt = Date.UTC(2026, 0, 2, 1);
+  const yesterdayAt = todayAt - 86_400_000;
+  const note = (id: string, at: number): ProgressMutation => ({
+    kind: 'note-attack',
+    id,
+    at,
+    date: localDate(at),
+    phase: 'ready',
+  });
+  applyProgressMutation(state, note('today', todayAt), daily);
+  applyProgressMutation(state, note('late', yesterdayAt), daily);
+  selectDaily(state, daily, todayAt);
+  assert.equal(state.daily.date, localDate(todayAt));
+  assert.equal(state.daily.notes, 1);
+  assert.equal(daily[localDate(yesterdayAt)]?.notes, 1);
 });

@@ -25,14 +25,14 @@ npm run preview
 
 `dist/` is generated static output. Use the production preview to verify installation, offline practice, and updates; the development server does not register a service worker.
 
-Run the production Chromium regression separately from `npm test` and the Pages gate:
+Run the production Chromium regressions separately from `npm test` and the Pages gate:
 
 ```sh
 npx playwright install chromium
 npm run test:browser
 ```
 
-It verifies updates with simulated Web MIDI permission requests in a disposable browser context and loopback `/keycraft/` origin. It does not exercise the native permission prompt or a physical device. Both temporary releases and the browser context are removed at teardown.
+The browser tests exercise coordinated saves and updates in disposable profiles on loopback `/keycraft/` origins. They simulate storage faults, an older writer, and MIDI permission requests; no native permission prompt or physical MIDI device is required. Temporary releases and browser profiles are removed at teardown.
 
 ## Publish to GitHub Pages
 
@@ -50,6 +50,8 @@ Progress and cached voice clips stay on the browser origin where they were saved
 The **Guided curriculum** panel names the lesson and requirements that still need work, including exact key spellings. It also shows whether the next offer is eligible or paused after a decline.
 
 **Free Play** lets you choose a key, lesson, or full section without advancing the guided path. Lesson scores keep enharmonic spellings such as G♯ and A♭ separate. **Export progress** downloads a JSON backup; there is no in-app import. Saved progress migrates automatically on the same origin.
+
+Same-origin tabs save individual practice results together in IndexedDB. KeyCraft keeps a backward-readable localStorage copy for older releases. If an older tab overwrites that copy, KeyCraft can preserve a version it observes as a separate **Export save recovery** download; it cannot reconstruct writes it never saw. If saving is interrupted, keep the tab open, retry saving, or export your current progress. Exporting never marks pending progress as saved.
 
 Kokoro prepares spoken prompts in the background after a model download. If a clip isn't ready, KeyCraft tries browser speech without waiting for synthesis. Once offline practice is ready, you can reload and train without downloading the model. Instrument audio comes from your piano.
 

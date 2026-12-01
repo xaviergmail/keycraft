@@ -13,10 +13,11 @@
   import type { MidiStatus } from './input.ts';
   import { registerOffline } from './offline.ts';
   import type { OfflineState } from './offline.ts';
+  import { SAVE_KEY } from './progress-authority.ts';
   import { voiceCatalog } from './prompts.ts';
   import { BADGES, QUESTS, levelFor } from './results.ts';
   import { admissionStatus, MASTERY } from './schedule.ts';
-  import { exportProgress, openProgress } from './storage.ts';
+  import { exportProgress, exportSaveRecovery, openProgress } from './storage.ts';
   import { createVoice } from './voice.ts';
   import type { VoiceState } from './voice.ts';
 
@@ -29,8 +30,7 @@
   let wake: ReturnType<typeof setTimeout> | undefined;
   let midnight: ReturnType<typeof setTimeout> | undefined;
   let revision = $state(0);
-  let storageError = $state(local.error);
-  let unsavedProgress = $state(false);
+  let storage = $state.raw(local.status);
   const initialMode: Mode = 'chords';
   let mode = $state<Mode>(initialMode);
   let modeType = $state<RunType>('practice');
@@ -51,11 +51,7 @@
 
   const game = new Game(progress, {
     changed: draw,
-    save: () => {
-      unsavedProgress = !local.save();
-      storageError = local.error;
-      revision += 1;
-    },
+    save: local.save,
     clearVirtual: () => { input?.releaseVirtual(); },
     speech: (text, next) => {
       if (!voice) return;
@@ -72,13 +68,19 @@
   const stage = $derived(view.prompt?.kind === 'stack' ? view.prompt.stages[view.stage] : undefined);
   const continuous = $derived(view.scope?.kind === 'guided' && view.scope.entry === 'continuous');
   const noteTargets = $derived(view.hint && view.prompt ? exampleKeys(view.prompt, view.stage) : undefined);
-  const updateBlocked = $derived(
-    view.phase !== 'ready' ? 'Return to Ready to play to switch versions.'
-      : unsavedProgress ? 'Progress is unsaved. Export a backup before leaving this tab.'
-      : voiceStatus?.warming ? 'Wait for voice preparation to finish.'
+  const setupBlocked = $derived(
+    voiceStatus?.warming ? 'Wait for voice preparation to finish.'
       : piano.held.size ? 'Release held notes to switch versions.'
       : midiSetupRequested && midi.connecting ? 'Wait for MIDI setup to finish.' : undefined,
   );
+  const updateBlocked = $derived(
+    view.phase !== 'ready' ? 'Return to Ready to play to switch versions.'
+      : storage.blocked ? storage.message : setupBlocked,
+  );
+  const history = $derived.by(() => {
+    revision;
+    return progress.exerciseHistory;
+  });
   const stats = $derived.by(() => {
     revision;
     return {
@@ -124,6 +126,8 @@
     next.setHours(24, 0, 0, 0);
     midnight = setTimeout(() => {
       game.maintenance();
+      revision += 1;
+      void local.refresh();
       scheduleMidnight();
     }, Math.max(1, next.getTime() - Date.now()));
   }
@@ -153,7 +157,7 @@
     const wasPracticing = game.phase !== 'ready';
     noteInteraction();
     game.stop();
-    if (wasPracticing && !document.hidden && !updateBlocked && !setupChanged()) {
+    if (wasPracticing && !document.hidden && !setupBlocked && !setupChanged()) {
       autoUpdateArmed = true;
       offline?.reconsider();
     }
@@ -181,6 +185,29 @@
 
   onMount(() => {
     mounted = true;
+    let commits: BroadcastChannel | undefined;
+    try {
+      commits = new BroadcastChannel(`${SAVE_KEY}:committed`);
+      commits.onmessage = () => { void local.refresh(); };
+    } catch {
+      // The stable-key storage event still signals ordinary projected saves.
+    }
+    local.watch((state, progressChanged) => {
+      const unblocked = storage.blocked && !state.blocked;
+      storage = state;
+      if (progressChanged) revision += 1;
+      if (unblocked) offline?.reconsider();
+    }, () => {
+      try { commits?.postMessage(null); } catch { /* Closing tab. */ }
+    });
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === SAVE_KEY || event.key === null) void local.refresh();
+    };
+    const onPageHide = (event: PageTransitionEvent) => {
+      if (!event.persisted) void local.dispose();
+    };
+    window.addEventListener('storage', onStorage);
+    window.addEventListener('pagehide', onPageHide);
     function refreshPiano() {
       if (!input) return;
       piano = { held: input.held, latched: input.virtualHeld, base: input.baseNote };
@@ -198,9 +225,14 @@
     voiceStatus = voice.state;
     refreshPiano();
     const onVisibility = () => {
+      const day = progress.daily.date;
       game.setHidden(document.hidden);
+      if (progress.daily.date !== day) revision += 1;
       scheduleMidnight();
-      if (!document.hidden) offline?.checkForUpdate();
+      if (!document.hidden) {
+        void local.refresh();
+        offline?.checkForUpdate();
+      }
     };
     const onBlur = () => game.invalidateTiming();
     window.addEventListener('blur', onBlur);
@@ -218,6 +250,10 @@
       clearTimeout(midnight);
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('blur', onBlur);
+      window.removeEventListener('storage', onStorage);
+      window.removeEventListener('pagehide', onPageHide);
+      commits?.close();
+      void local.dispose();
       if (import.meta.env.PROD) {
         for (const type of updateInteractions) window.removeEventListener(type, noteInteraction, true);
       }
@@ -332,7 +368,7 @@
         {#if result.responseAverageMs !== undefined}
           <p>Average response: {(result.responseAverageMs / 1_000).toFixed(2)} s across {result.responseCount} timed rounds.</p>
         {/if}
-        <RunHistory history={progress.exerciseHistory} />
+        <RunHistory {history} />
         {#if view.preview}
           <section aria-labelledby="preview-title" class="preview">
             <h3 id="preview-title">Play {view.preview.prompt.title.replace(/^Play /, '')} to continue</h3>
@@ -437,7 +473,16 @@
       </dl>
       <button type="button" id="export-progress" onclick={() => exportProgress(progress)}>Export progress</button>
       <p class="muted">JSON backup. Saves and voice caches live on this site and do not transfer automatically to another host.</p>
-      {#if storageError}<p role="status" class="error">{storageError}</p>{/if}
+      <p id="save-status" role="status" class:error={storage.problem}>
+        {storage.message}
+        {#if storage.recovery && !storage.blocked}An older or conflicting save was kept separately; it was not merged.{/if}
+      </p>
+      {#if storage.retryable}
+        <button type="button" class="small" onclick={() => void local.refresh()}>Retry saving</button>
+      {/if}
+      {#if storage.recovery}
+        <button type="button" class="small" onclick={() => void local.recovery().then(exportSaveRecovery)}>Export save recovery</button>
+      {/if}
       <details>
         <summary>Accuracy by key</summary>
         <ul class="accuracy">

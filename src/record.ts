@@ -24,6 +24,50 @@ const TRACE_TIMING_LIMIT = 21;
 const RESPONSE_LIMIT = 25;
 const DEFAULT_LATENCY_SLOPE = 1.75;
 
+type CurriculumPrompt = Prompt & { lessonId: string };
+
+export interface PromptIdentity {
+  readonly kind: Prompt['kind'];
+  readonly mode: Mode;
+  readonly key: Key;
+  readonly lessonId?: string;
+  readonly itemId?: string;
+  readonly legacyItemId?: string;
+  readonly variant?: string;
+  readonly root?: { readonly pc: number };
+  readonly target?: { readonly pc: number };
+  readonly rootPc?: number;
+  readonly targetPc?: number;
+  readonly semitones?: number;
+}
+
+export interface TimingObservation {
+  readonly key: string;
+  readonly value: number;
+}
+
+export interface RoundMutationDraft {
+  readonly phase: 'miss' | 'terminal';
+  readonly prompt: Prompt;
+  readonly at: number;
+  readonly cleared: boolean;
+  readonly firstTry: boolean;
+  readonly recovered: boolean;
+  readonly assisted: boolean;
+  readonly manualHint: boolean;
+  readonly outcome?: Outcome;
+  readonly mastery?: Outcome;
+  readonly points: number;
+  readonly xp: number;
+  readonly bestCombo: number;
+  readonly responseMs?: number;
+  readonly timingPrimary?: string;
+  readonly timing?: readonly TimingObservation[];
+}
+
+export type MutationSink = (draft: RoundMutationDraft) => void;
+
+
 const MODE_POINTS: Record<Mode, number> = {
   notes: 40,
   intervals: 55,
@@ -35,7 +79,6 @@ const MODE_POINTS: Record<Mode, number> = {
   cadence: 108,
 };
 
-type CurriculumPrompt = Prompt & { lessonId: string };
 
 type TimingPlan = {
   responseMs: number;
@@ -119,7 +162,7 @@ function normalizeLegacyItemId(value: string): { id: string; hasSpelling: boolea
   }
 }
 
-function itemIdFor(prompt: Prompt): string | undefined {
+function itemIdFor(prompt: PromptIdentity): string | undefined {
   if (typeof prompt.itemId === 'string' && prompt.itemId.length > 0) return prompt.itemId;
   if (typeof prompt.legacyItemId === 'string' && prompt.legacyItemId.trim().length > 0) {
     const normalized = normalizeLegacyItemId(prompt.legacyItemId);
@@ -136,7 +179,7 @@ function itemIdFor(prompt: Prompt): string | undefined {
   return undefined;
 }
 
-function itemTrace(course: Course, prompt: CurriculumPrompt): Trace | undefined {
+function itemTrace(course: Course, prompt: PromptIdentity & { lessonId: string }): Trace | undefined {
   const itemId = itemIdFor(prompt);
   if (!itemId) return undefined;
   const existing = course.items[itemId];
@@ -147,6 +190,21 @@ function itemTrace(course: Course, prompt: CurriculumPrompt): Trace | undefined 
     : blankTrace();
   course.items[itemId] = item;
   return item;
+}
+
+export function promptIdentity(prompt: Prompt): PromptIdentity {
+  return {
+    kind: prompt.kind,
+    mode: prompt.mode,
+    key: prompt.key,
+    rootPc: prompt.root.pc,
+    variant: prompt.variant,
+    lessonId: prompt.lessonId,
+    itemId: prompt.itemId,
+    legacyItemId: prompt.legacyItemId,
+    targetPc: prompt.kind === 'note' || prompt.kind === 'interval' ? prompt.target.pc : undefined,
+    semitones: prompt.kind === 'interval' ? prompt.semitones : undefined,
+  };
 }
 
 function effectiveStrength(trace: Trace): number {
@@ -243,7 +301,7 @@ function updateVisibleScore(trace: Trace, success: boolean): void {
 
 function curriculumOutcome(
   progress: Progress,
-  prompt: CurriculumPrompt,
+  prompt: PromptIdentity & { lessonId: string },
   outcome: Outcome,
   now: number,
   firstTry: boolean,
@@ -265,11 +323,28 @@ function curriculumOutcome(
   updateVisibleScore(key, success);
 }
 
-function modeBase(prompt: Prompt): number {
+export function applyCurriculumOutcome(
+  progress: Progress,
+  prompt: PromptIdentity,
+  outcome: Outcome,
+  now: number,
+  firstTry: boolean,
+  responseMs?: number,
+): void {
+  if (typeof prompt.lessonId !== 'string' || prompt.lessonId.length === 0) return;
+  curriculumOutcome(progress, prompt as PromptIdentity & { lessonId: string }, outcome, now, firstTry, responseMs);
+}
+
+function modeBase(prompt: Pick<PromptIdentity, 'mode'>): number {
   return MODE_POINTS[prompt.mode];
 }
 
-function ensureTotals(progress: Progress, prompt: Prompt, cleared: boolean, firstTry: boolean): void {
+function ensureTotals(
+  progress: Progress,
+  prompt: Pick<PromptIdentity, 'mode' | 'key'>,
+  cleared: boolean,
+  firstTry: boolean,
+): void {
   progress.attempts = (isFiniteNumber(progress.attempts) ? progress.attempts : 0) + 1;
   if (cleared) progress.correct = (isFiniteNumber(progress.correct) ? progress.correct : 0) + 1;
 
@@ -284,9 +359,28 @@ function ensureTotals(progress: Progress, prompt: Prompt, cleared: boolean, firs
   if (cleared && firstTry) key.correct = (isFiniteNumber(key.correct) ? key.correct : 0) + 1;
 }
 
-function totalTimingKey(prompt: Prompt): string | undefined {
-  if (prompt.kind === 'note') return `${prompt.mode}:target:${pc(prompt.target.pc)}`;
-  if (prompt.kind === 'interval') return `interval:${pc(prompt.root.pc)}:${prompt.semitones}`;
+function promptTargetPc(prompt: PromptIdentity): number | undefined {
+  if (prompt.targetPc !== undefined) return prompt.targetPc;
+  if (prompt.kind === 'note' || prompt.kind === 'interval') return prompt.target?.pc;
+  return undefined;
+}
+
+function promptRootPc(prompt: PromptIdentity): number | undefined {
+  if (prompt.rootPc !== undefined) return prompt.rootPc;
+  return prompt.root?.pc;
+}
+
+function totalTimingKey(prompt: PromptIdentity): string | undefined {
+  if (prompt.kind === 'note') {
+    const targetPc = promptTargetPc(prompt);
+    return targetPc === undefined ? undefined : `${prompt.mode}:target:${pc(targetPc)}`;
+  }
+  if (prompt.kind === 'interval') {
+    const rootPc = promptRootPc(prompt);
+    return rootPc === undefined || prompt.semitones === undefined
+      ? undefined
+      : `interval:${pc(rootPc)}:${prompt.semitones}`;
+  }
   return undefined;
 }
 
@@ -352,21 +446,49 @@ function saveResponseSample(progress: Progress, key: string, value: number): boo
   return true;
 }
 
-function addTimingSamples(progress: Progress, plan: TimingPlan): { anyAccepted: boolean; primaryAccepted: boolean } {
-  let anyAccepted = false;
-  let primaryAccepted = false;
-  const entries = [
+function timingEntries(plan: TimingPlan): TimingObservation[] {
+  return [
     ...(plan.total ? [plan.total] : []),
     ...(plan.first && plan.first.value >= 100 && plan.first.value <= 10_000 ? [plan.first] : []),
     ...plan.perNote,
   ];
-  for (const sample of entries) {
-    const accepted = saveResponseSample(progress, sample.key, sample.value);
-    if (!accepted) continue;
-    anyAccepted = true;
+}
+
+function collectTimingSamples(
+  progress: Progress,
+  plan: TimingPlan,
+): { observations: TimingObservation[]; primaryAccepted: boolean } {
+  const shadow: Record<string, number[]> = {};
+  const observations: TimingObservation[] = [];
+  let primaryAccepted = false;
+  for (const sample of timingEntries(plan)) {
+    const current = shadow[sample.key] ?? progress.responseTimes?.[sample.key] ?? [];
+    if (!acceptsResponse(current, sample.value)) continue;
+    shadow[sample.key] = appendLimited(current.filter(isFiniteNumber), sample.value, RESPONSE_LIMIT);
+    observations.push({ key: sample.key, value: sample.value });
     if (plan.primary?.key === sample.key && plan.primary.value === sample.value) primaryAccepted = true;
   }
-  return { anyAccepted, primaryAccepted };
+  return { observations, primaryAccepted };
+}
+
+export function applyTimingObservations(
+  progress: Progress,
+  observations: readonly TimingObservation[],
+): readonly TimingObservation[] {
+  const accepted: TimingObservation[] = [];
+  for (const sample of observations) {
+    if (saveResponseSample(progress, sample.key, sample.value)) accepted.push({ ...sample });
+  }
+  return accepted;
+}
+
+function addTimingSamples(progress: Progress, plan: TimingPlan): { anyAccepted: boolean; primaryAccepted: boolean } {
+  const collected = collectTimingSamples(progress, plan);
+  const accepted = applyTimingObservations(progress, collected.observations);
+  const primaryAccepted = plan.primary
+    ? accepted.some(sample => sample.key === plan.primary!.key && sample.value === plan.primary!.value)
+    : false;
+  return { anyAccepted: accepted.length > 0, primaryAccepted };
 }
 
 export function blankTrace(): Trace {
@@ -404,15 +526,19 @@ export function ensureKey(course: Course, id: string, key: Key): Trace {
   return trace;
 }
 
-export function present(progress: Progress, prompt: Prompt, now: number): void {
-  if (!isCurriculumPrompt(prompt)) return;
+export function presentIdentity(progress: Progress, prompt: PromptIdentity, now: number): void {
+  if (typeof prompt.lessonId !== 'string' || prompt.lessonId.length === 0) return;
   const course = courseFor(progress);
   const lesson = ensureLesson(course, prompt.lessonId);
   const key = ensureKey(course, prompt.lessonId, prompt.key);
-  const item = itemTrace(course, prompt);
-  lesson.lastAsked = now;
-  key.lastAsked = now;
-  if (item) item.lastAsked = now;
+  const item = itemTrace(course, prompt as PromptIdentity & { lessonId: string });
+  lesson.lastAsked = Math.max(isFiniteNumber(lesson.lastAsked) ? lesson.lastAsked : 0, now);
+  key.lastAsked = Math.max(isFiniteNumber(key.lastAsked) ? key.lastAsked : 0, now);
+  if (item) item.lastAsked = Math.max(isFiniteNumber(item.lastAsked) ? item.lastAsked : 0, now);
+}
+
+export function present(progress: Progress, prompt: Prompt, now: number): void {
+  presentIdentity(progress, prompt, now);
 }
 
 export function recall(trace: Trace | undefined, now: number): number {
@@ -472,11 +598,14 @@ export function recordMistake(
   run: RunScore,
   round: RoundScore,
   now: number,
-  skipped = false,
+  skipped: boolean | MutationSink = false,
+  onMutation?: MutationSink,
 ): number {
+  const sink = typeof skipped === 'function' ? skipped : onMutation;
+  const wasSkipped = typeof skipped === 'boolean' && skipped;
   if (round.finished) return 0;
   run.errors += 1;
-  if (skipped) run.skips += 1;
+  if (wasSkipped) run.skips += 1;
   round.mistakes += 1;
   run.combo = 0;
 
@@ -485,7 +614,23 @@ export function recordMistake(
   run.points -= penalty;
   if (isCurriculumPrompt(prompt) && round.committed === undefined) {
     round.committed = 'miss';
-    curriculumOutcome(progress, prompt, 'miss', now, false);
+    if (sink) {
+      sink({
+        phase: 'miss',
+        prompt,
+        at: now,
+        cleared: false,
+        firstTry: false,
+        recovered: false,
+        assisted: false,
+        manualHint: false,
+        outcome: 'miss',
+        mastery: 'miss',
+        points: 0,
+        xp: 0,
+        bestCombo: run.bestCombo,
+      });
+    } else curriculumOutcome(progress, prompt, 'miss', now, false);
   }
   return penalty;
 }
@@ -502,12 +647,13 @@ export function finishRound(
     assisted: boolean;
     manualHint: boolean;
     timing?: TimingSamples;
+    onMutation?: MutationSink;
   },
 ): Awards | undefined {
   if (round.finished) return undefined;
 
   if (!options.cleared && round.mistakes === 0) {
-    recordMistake(progress, prompt, run, round, options.now);
+    recordMistake(progress, prompt, run, round, options.now, false, options.onMutation);
   }
 
   const recovered = options.cleared && round.mistakes > 0;
@@ -520,16 +666,28 @@ export function finishRound(
   let responseMs: number | undefined;
   let timingPlanValue: TimingPlan | undefined;
   let timingAccepted = false;
+  let timingPrimary: string | undefined;
+  let timingObservations: readonly TimingObservation[] | undefined;
   const timingEligible = firstTry && !options.assisted && !options.manualHint;
   if (timingEligible && options.timing) {
     timingPlanValue = timingPlan(prompt, options.timing);
-    if (timingPlanValue) timingAccepted = addTimingSamples(progress, timingPlanValue).primaryAccepted;
+    if (timingPlanValue) {
+      timingPrimary = timingPlanValue.primary?.key;
+      if (options.onMutation) {
+        const collected = collectTimingSamples(progress, timingPlanValue);
+        timingObservations = collected.observations;
+        timingAccepted = collected.primaryAccepted;
+      } else {
+        timingAccepted = addTimingSamples(progress, timingPlanValue).primaryAccepted;
+      }
+    }
     if (timingAccepted) responseMs = timingPlanValue?.responseMs;
   }
 
-  if (isCurriculumPrompt(prompt) && round.committed === undefined && outcome !== undefined) {
+  const curriculumCommit = isCurriculumPrompt(prompt) && round.committed === undefined && outcome !== undefined;
+  if (curriculumCommit && isCurriculumPrompt(prompt)) {
     round.committed = outcome;
-    curriculumOutcome(progress, prompt, outcome, options.now, firstTry, responseMs);
+    if (!options.onMutation) curriculumOutcome(progress, prompt, outcome!, options.now, firstTry, responseMs);
   }
 
   const awardable = firstTry;
@@ -544,16 +702,39 @@ export function finishRound(
     xp = Math.round((12 + 0.25 * modeBase(prompt)) * hint * (options.arcade ? 1.25 : 1));
     run.points += points;
     run.xp += xp;
-    progress.xp = (isFiniteNumber(progress.xp) ? progress.xp : 0) + xp;
+    if (!options.onMutation) progress.xp = (isFiniteNumber(progress.xp) ? progress.xp : 0) + xp;
   }
 
   run.clears += options.cleared ? 1 : 0;
-  ensureTotals(progress, prompt, options.cleared, firstTry);
-  progress.bestStreak = Math.max(isFiniteNumber(progress.bestStreak) ? progress.bestStreak : 0, run.bestCombo);
+  if (!options.onMutation) {
+    ensureTotals(progress, prompt, options.cleared, firstTry);
+    progress.bestStreak = Math.max(isFiniteNumber(progress.bestStreak) ? progress.bestStreak : 0, run.bestCombo);
+  }
   round.finished = true;
 
   if (timingPlanValue && timingAccepted && responseMs !== undefined) {
     run.responseSamples.push(responseMs);
+  }
+
+  if (options.onMutation) {
+    options.onMutation({
+      phase: 'terminal',
+      prompt,
+      at: options.now,
+      cleared: options.cleared,
+      firstTry,
+      recovered,
+      assisted,
+      manualHint: options.manualHint,
+      ...(outcome === undefined ? {} : { outcome }),
+      ...(curriculumCommit ? { mastery: outcome! } : {}),
+      points,
+      xp,
+      bestCombo: run.bestCombo,
+      ...(responseMs === undefined ? {} : { responseMs }),
+      ...(timingPrimary === undefined ? {} : { timingPrimary }),
+      ...(timingObservations && timingObservations.length ? { timing: timingObservations } : {}),
+    });
   }
 
   const awards: Awards = {

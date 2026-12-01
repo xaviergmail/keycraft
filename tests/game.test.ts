@@ -3,9 +3,9 @@ import test from 'node:test';
 import { exampleKeys } from '../src/answer-display.ts';
 import { KEYS } from '../src/domain.ts';
 import { Game } from '../src/game.ts';
+import type { ProgressMutation } from '../src/progress-events.ts';
 import { ensureKey, ensureLesson } from '../src/record.ts';
 import { createProgress, migrateProgress } from '../src/storage.ts';
-
 const WALL = Date.UTC(2025, 0, 15, 12);
 
 function exercise(progress = createProgress(WALL)) {
@@ -21,6 +21,35 @@ function exercise(progress = createProgress(WALL)) {
   };
   return { game, progress, narration, advance, tap };
 }
+
+test('Game emits distinct semantic miss and terminal mutations', () => {
+  const progress = createProgress(WALL);
+  const batches: ProgressMutation[][] = [];
+  let elapsed = 0;
+  const game = new Game(progress, {
+    changed() {},
+    save(events) { batches.push([...events]); },
+    clearVirtual() {},
+    speech() {},
+  }, { wall: () => WALL + elapsed, mono: () => elapsed }, () => 0);
+  game.start({ kind: 'fixed', lessonId: 'notes', key: 'C' });
+  if (game.phase === 'teaching') game.dismissTeaching();
+  const current = game.view().prompt!;
+  if (current.kind !== 'note') throw new Error('Expected a note prompt');
+  const wrong = 60 + (current.target.pc + 1) % 12;
+  game.input({ kind: 'attack', note: wrong });
+  game.input({ kind: 'release', note: wrong });
+  game.input({ kind: 'attack', note: 60 + current.target.pc });
+  game.input({ kind: 'release', note: 60 + current.target.pc });
+
+  const outcomes = batches
+    .flat()
+    .filter((event): event is Extract<ProgressMutation, { kind: 'round-outcome' }> => event.kind === 'round-outcome');
+  assert.deepEqual(outcomes.map(event => event.phase), ['miss', 'terminal']);
+  assert.notEqual(outcomes[0]?.id, outcomes[1]?.id);
+  assert.deepEqual(progress.curriculum.courseV3.concepts.notes.mastery, ['miss']);
+  assert.equal(progress.attempts, 1);
+});
 
 test('a worked example and a timed hint are assisted, while a slow scheduled recall is not', () => {
   const { game, progress, advance, tap, narration } = exercise();

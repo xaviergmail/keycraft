@@ -1,4 +1,4 @@
-import { CANONICAL_KEYS, localDate, type HistoryRow, type Mode, type Progress, type RunScore } from './domain.ts';
+import { CANONICAL_KEYS, localDate, type Daily, type HistoryRow, type Mode, type Progress, type RunScore } from './domain.ts';
 import { LESSONS, LESSON_BY_ID } from './catalog.ts';
 
 export interface Summary {
@@ -123,32 +123,19 @@ function responseSummary(samples: readonly number[]): { average?: number; count:
   };
 }
 
-/** Append one immutable exercise snapshot and return the presentation summary. */
-export function finishExercise(
+export function summarizeExercise(
   progress: Progress,
   scopeKey: string,
   label: string,
   planned: number,
   score: RunScore,
-  tested: ReadonlySet<string>,
 ): Summary {
   const history = Array.isArray(progress.exerciseHistory) ? progress.exerciseHistory : [];
   const number = historyNumber(history);
   const accuracyDenominator = Math.max(0, score.clears + score.errors);
   const accuracy = accuracyDenominator > 0 ? Math.round((score.clears / accuracyDenominator) * 100) : 0;
   const response = responseSummary(score.responseSamples ?? []);
-  const bestScores = progress.bestScores ?? (progress.bestScores = {});
-  const priorBest = finite(bestScores[scopeKey]);
-  const bestScore = Math.max(priorBest, finite(score.points));
-  bestScores[scopeKey] = bestScore;
-  const row: HistoryRow = {
-    number,
-    label,
-    accuracy,
-    curriculumScores: curriculumSnapshot(progress),
-    testedSkills: testedSkills(tested),
-  };
-  progress.exerciseHistory = [...history, row].slice(-10);
+  const bestScore = Math.max(finite(progress.bestScores?.[scopeKey]), finite(score.points));
   const summary: Summary = {
     number,
     label,
@@ -162,6 +149,30 @@ export function finishExercise(
     responseCount: response.count,
   };
   return response.average === undefined ? summary : { ...summary, responseAverageMs: response.average };
+}
+
+/** Append one immutable exercise snapshot and return the presentation summary. */
+export function finishExercise(
+  progress: Progress,
+  scopeKey: string,
+  label: string,
+  planned: number,
+  score: RunScore,
+  tested: ReadonlySet<string>,
+): Summary {
+  const history = Array.isArray(progress.exerciseHistory) ? progress.exerciseHistory : [];
+  const summary = summarizeExercise(progress, scopeKey, label, planned, score);
+  const bestScores = progress.bestScores ?? (progress.bestScores = {});
+  bestScores[scopeKey] = summary.bestScore;
+  const row: HistoryRow = {
+    number: summary.number,
+    label,
+    accuracy: summary.accuracy,
+    curriculumScores: curriculumSnapshot(progress),
+    testedSkills: testedSkills(tested),
+  };
+  progress.exerciseHistory = [...history, row].slice(-10);
+  return summary;
 }
 
 function groupMean(row: HistoryRow, group: GroupDefinition): number {
@@ -248,28 +259,66 @@ export function refreshDaily(progress: Progress, now: number): boolean {
   return true;
 }
 
+function dailyEntry(progress: Progress, date: string, ledger?: Record<string, Daily>): Daily {
+  const existing = ledger?.[date];
+  if (existing) return existing;
+  const source = progress.daily?.date === date ? progress.daily : undefined;
+  const entry: Daily = {
+    date,
+    rounds: Math.max(0, Math.floor(finite(source?.rounds))),
+    notes: Math.max(0, Math.floor(finite(source?.notes))),
+    jazz: Math.max(0, Math.floor(finite(source?.jazz))),
+    claimed: source?.claimed === true,
+  };
+  if (ledger) ledger[date] = entry;
+  if (!ledger || !progress.daily?.date || progress.daily.date === date) progress.daily = entry;
+  return entry;
+}
+
+export function dailySnapshot(progress: Progress, date: string, ledger?: Record<string, Daily>): Daily {
+  return dailyEntry(progress, date, ledger);
+}
+
+export function challengeAttackAt(progress: Progress, date: string, ledger?: Record<string, Daily>): void {
+  const daily = dailyEntry(progress, date, ledger);
+  daily.notes += 1;
+  if (!ledger || progress.daily.date === date) progress.daily = ledger ? { ...daily } : daily;
+}
+
+export function challengeClearAt(progress: Progress, mode: Mode, date: string, ledger?: Record<string, Daily>): void {
+  const daily = dailyEntry(progress, date, ledger);
+  daily.rounds += 1;
+  if (mode === 'guides' || mode === 'voicings' || mode === 'cadence') daily.jazz += 1;
+  if (!ledger || progress.daily.date === date) progress.daily = ledger ? { ...daily } : daily;
+}
+
+export function claimDailyAt(progress: Progress, date: string, ledger?: Record<string, Daily>): boolean {
+  const daily = dailyEntry(progress, date, ledger);
+  const ready = QUESTS.every((quest) => {
+    if (quest.id === 'rounds') return daily.rounds >= quest.target;
+    if (quest.id === 'notes') return daily.notes >= quest.target;
+    return daily.jazz >= quest.target;
+  });
+  if (!ready || daily.claimed) return false;
+  daily.claimed = true;
+  progress.xp = finite(progress.xp) + 200;
+  if (!ledger || progress.daily.date === date) progress.daily = ledger ? { ...daily } : daily;
+  return true;
+}
+
 export function challengeAttack(progress: Progress, now: number): void {
   refreshDaily(progress, now);
-  progress.daily.notes += 1;
+  challengeAttackAt(progress, localDate(now));
 }
 
 export function challengeClear(progress: Progress, mode: Mode, now: number): void {
   refreshDaily(progress, now);
-  progress.daily.rounds += 1;
-  if (mode === 'guides' || mode === 'voicings' || mode === 'cadence') progress.daily.jazz += 1;
+  challengeClearAt(progress, mode, localDate(now));
 }
 
 /** Claim the completed daily trio exactly once for the current local date. */
 export function claimDaily(progress: Progress, now: number): boolean {
   refreshDaily(progress, now);
-  const ready = QUESTS.every((quest) => {
-    if (quest.id === 'rounds') return progress.daily.rounds >= quest.target;
-    if (quest.id === 'notes') return progress.daily.notes >= quest.target;
-    return progress.daily.jazz >= quest.target;
-  });
-  if (!ready || progress.daily.claimed) return false;
-  progress.daily.claimed = true;
-  progress.xp = finite(progress.xp) + 200;
-  return true;
+  return claimDailyAt(progress, localDate(now));
 }
 
