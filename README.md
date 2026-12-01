@@ -28,8 +28,9 @@ npm run preview
 ## Publish to GitHub Pages
 
 1. A repository administrator sets **Settings → Pages → Build and deployment → Source** to **GitHub Actions** and makes sure the `github-pages` environment allows deployments from `main`.
-2. Push to `main`. The [Pages workflow](.github/workflows/pages.yml) rebuilds that commit and publishes only after the build and upload succeed. No local rebuild is needed for Pages.
-3. Open **Actions → Deploy to GitHub Pages** and select the run for that commit. Open the URL shown by the `deploy` job (normally `https://xaviergmail.github.io/keycraft/`) and answer a drill to confirm the site works.
+2. Open a pull request to run the [read-only checks workflow](.github/workflows/checks.yml). It uses Node 24, `npm ci`, `npm run check`, and `npm test`; it cannot publish to Pages.
+3. Push to `main`. The [Pages workflow](.github/workflows/pages.yml) runs the same checks against the exact pushed commit. Only then does it build, verify, and upload that commit's site. A failed prerequisite leaves the previous site live. No local rebuild is needed for Pages.
+4. Open **Actions → Deploy to GitHub Pages** and select the run for that commit. Check that `checks`, `build`, and `deploy` succeeded. Open the URL shown by the `deploy` job (normally `https://xaviergmail.github.io/keycraft/`) and answer a drill to confirm the site works.
 
 Progress and cached voice clips stay on the browser origin where they were saved. Data from localhost does not carry over to GitHub Pages.
 
