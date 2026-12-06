@@ -115,7 +115,7 @@ class WorkflowEvidenceTests(unittest.TestCase):
             "id": self.run_id,
             "run_number": 88,
             "run_attempt": 2,
-            "name": "Build KeyCraft preview",
+            "name": "KeyCraft preview #7",
             "display_title": "KeyCraft preview #7",
             "path": ".github/workflows/build-previews.yml",
             "workflow_id": 436733181,
@@ -164,6 +164,7 @@ class WorkflowEvidenceTests(unittest.TestCase):
             ({"head_branch": "feature"}, "did not originate on main"),
             ({"event": "pull_request"}, "did not originate on main"),
             ({"path": ".github/workflows/checks.yml"}, "preview build workflow"),
+            ({"workflow_id": 1}, "main preview workflow ID"),
             ({"display_title": "KeyCraft preview #8"}, "different pull request"),
             ({"conclusion": "failure"}, "did not complete successfully"),
         ]:
@@ -257,7 +258,7 @@ class ReconciliationTests(unittest.TestCase):
 
 class DeploymentStatusTests(unittest.TestCase):
     def test_successful_pages_job_waits_for_the_expected_live_snapshot(self) -> None:
-        run = {"name": "Deploy preview snapshot", "run_number": 1, "status": "completed", "conclusion": "success"}
+        run = {"run_number": 1, "status": "completed", "conclusion": "success"}
         with (
             patch.object(publisher, "_destination_runs", return_value=[run]),
             patch.object(publisher, "_successful_deployment", return_value=True),
