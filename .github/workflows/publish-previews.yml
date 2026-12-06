@@ -1,0 +1,85 @@
+name: Publish isolated PR previews
+
+on:
+  workflow_run:
+    workflows: [Check pull requests]
+    types: [completed]
+  pull_request_target:
+    branches: [main]
+    types: [closed]
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: preview-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    name: Reconcile preview snapshot
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: preview-publish
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+      pull-requests: read
+    env:
+      KEYCRAFT_PREVIEWS_ENABLED: ${{ vars.KEYCRAFT_PREVIEWS_ENABLED }}
+      KEYCRAFT_PREVIEW_APP_ID: ${{ vars.KEYCRAFT_PREVIEW_APP_ID }}
+      KEYCRAFT_PREVIEW_SOURCE_REPOSITORY: xaviergmail/keycraft
+      KEYCRAFT_PREVIEW_DESTINATION_REPOSITORY: xaviergmail/keycraft-previews
+    steps:
+      - name: Check publisher configuration
+        id: config
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${KEYCRAFT_PREVIEWS_ENABLED,,}" != "true" && "${KEYCRAFT_PREVIEWS_ENABLED}" != "1" ]]; then
+            echo 'enabled=false' >> "$GITHUB_OUTPUT"
+            echo 'KEYCRAFT_PREVIEWS_ENABLED is false; skipping publication.'
+            exit 0
+          fi
+          test -n "${KEYCRAFT_PREVIEW_APP_ID}" || { echo 'Missing KEYCRAFT_PREVIEW_APP_ID.' >&2; exit 1; }
+          echo 'enabled=true' >> "$GITHUB_OUTPUT"
+
+      # This workflow always executes the trusted default-branch publisher. It never checks out
+      # a PR ref and never installs or executes anything from a downloaded preview artifact.
+      - name: Check out trusted publisher
+        if: steps.config.outputs.enabled == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Set up trusted Node 24 verifier
+        if: steps.config.outputs.enabled == 'true'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+
+      - name: Mint preview-repository App token
+        if: steps.config.outputs.enabled == 'true'
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.KEYCRAFT_PREVIEW_APP_ID }}
+          private-key: ${{ secrets.KEYCRAFT_PREVIEW_APP_KEY }}
+          repositories: keycraft-previews
+          permission-contents: write
+          permission-actions: read
+          permission-deployments: read
+
+      - name: Reconcile and publish verified snapshot
+        if: steps.config.outputs.enabled == 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          KEYCRAFT_PREVIEW_APP_TOKEN: ${{ steps.app-token.outputs.token }}
+          KEYCRAFT_PREVIEW_EVENT_PATH: ${{ github.event_path }}
+        run: python3 tools/publish-previews.py

@@ -1,3 +1,13 @@
+import {
+  isOggOpus,
+  MAX_VOICE_CLIP_BYTES,
+  MAX_VOICE_INDEX_BYTES,
+  VOICE_CLIP_TYPE,
+  VOICE_INDEX_REF,
+  parseVoiceIndex,
+  type VoiceIndex,
+} from './voice-index.ts';
+
 export type VoiceEngine = 'neural' | 'browser';
 
 export interface VoiceState {
@@ -6,7 +16,14 @@ export interface VoiceState {
   neuralAvailable: boolean;
   browserAvailable: boolean;
   message: string;
-  warming?: { done: number; total: number };
+  downloading: boolean;
+  catalog?: {
+    saved: number;
+    total: number;
+    bytesSaved: number;
+    totalBytes: number;
+    attribution: string;
+  };
 }
 
 interface AudioLike {
@@ -14,6 +31,7 @@ interface AudioLike {
   onplaying?: (() => void) | null;
   onended?: (() => void) | null;
   onerror?: ((event?: unknown) => void) | null;
+  canPlayType?: (type: string) => string;
   play: () => void | Promise<void>;
   pause?: () => void;
 }
@@ -31,20 +49,6 @@ interface SpeechSynthesisLike {
   cancel: () => void;
 }
 
-interface WorkerResult {
-  id?: number;
-  status?: string;
-  audio?: unknown;
-  error?: string;
-}
-
-interface WorkerLike {
-  onmessage?: ((event: MessageEvent<WorkerResult | undefined>) => void) | null;
-  onerror?: ((event: ErrorEvent) => void) | null;
-  postMessage(message: { id: number; text: string; voice: string; speed: number }): void;
-  terminate?: () => void;
-}
-
 interface CacheLike {
   get: (key: string) => unknown;
   put: (key: string, value: unknown) => unknown;
@@ -57,13 +61,58 @@ interface StorageLike {
   removeItem?: (key: string) => void;
 }
 
+interface DocumentLike {
+  baseURI?: string;
+  querySelector?: (selector: string) => { content?: string | null } | null;
+}
+
+interface ResponseLike {
+  ok?: boolean;
+  status?: number;
+  redirected?: boolean;
+  url?: string;
+  headers?: { get: (name: string) => string | null };
+  body?: ReadableStream<Uint8Array> | null;
+  arrayBuffer?: () => Promise<ArrayBuffer>;
+}
+
+type FetchLike = (input: string, init?: {
+  redirect?: RequestRedirect;
+  credentials?: RequestCredentials;
+  signal?: AbortSignal;
+}) => Promise<ResponseLike>;
+
+interface ClipMetadata {
+  digest: string;
+  bytes: number;
+  key: string;
+}
+
+interface QueueJob {
+  key: string;
+  clip: ClipMetadata;
+  priority: number;
+  bulk: boolean;
+  resolve: (clip: Blob | undefined) => void;
+  ready: Promise<Blob | undefined>;
+  finish: () => void;
+  done: Promise<void>;
+}
+
+interface Playback {
+  token: number;
+  text: string;
+  audio?: AudioLike;
+  url?: string;
+  started: boolean;
+  watchdog?: unknown;
+}
+
 export interface VoiceDependencies {
   Audio?: new (url: string) => AudioLike;
   audioFactory?: (url: string) => AudioLike;
   SpeechSynthesisUtterance?: new (text: string) => SpeechUtteranceLike;
   speechSynthesis?: SpeechSynthesisLike;
-  workerFactory?: () => WorkerLike;
-  worker?: WorkerLike;
   URL?: {
     createObjectURL?: (value: Blob) => string;
     revokeObjectURL?: (url: string) => void;
@@ -72,11 +121,17 @@ export interface VoiceDependencies {
   cache?: CacheLike;
   localStorage?: StorageLike;
   navigator?: { onLine?: boolean; speechSynthesis?: SpeechSynthesisLike };
+  document?: DocumentLike;
+  scope?: string;
+  indexRef?: string;
+  fetch?: FetchLike;
+  sha256?: (bytes: Uint8Array) => Promise<string>;
   online?: boolean;
   setTimeout?: (handler: () => void, delay: number) => unknown;
   clearTimeout?: (handle: unknown) => void;
   cacheDeadlineMs?: number;
-  workerTimeoutMs?: number;
+  requestTimeoutMs?: number;
+  cacheOperationMs?: number;
 }
 
 export interface VoiceController {
@@ -84,26 +139,27 @@ export interface VoiceController {
   play(text: string): void;
   stop(): void;
   prepare(texts: Iterable<string>): void;
-  warm(texts: Iterable<string>): void;
+  downloadCatalog(): void;
   setEnabled(enabled: boolean): void;
   setEngine(engine: VoiceEngine): void;
   dispose(): void;
 }
 
-export const NEURAL_AUDIO_VERSION = 'kokoro-js@1.2.1/kokoro-82m-v1.0-onnx/q8';
-export const NEURAL_VOICE = 'af_heart';
-export const NEURAL_SPEED = 1;
 export const VOICE_CACHE_NAME = 'keycraft-prompt-audio';
 export const VOICE_CACHE_STORE = 'clips';
 export const VOICE_PREFERENCE_KEY = 'keycraft-spoken-prompts';
 export const VOICE_ENGINE_KEY = 'keycraft-voice-engine';
-const CACHE_DEADLINE_MS = 100;
-const WORKER_TIMEOUT_MS = 120_000;
-const RECENT_CLIP_LIMIT = 8;
-type Preparation = 'cached' | 'temporary' | 'unavailable';
+export const RECORDED_AUDIO_NAMESPACE = 'keycraft-recorded-opus-v1';
 
-export function voiceCacheKey(text: string): string {
-  return JSON.stringify([NEURAL_AUDIO_VERSION, NEURAL_VOICE, NEURAL_SPEED, text]);
+const CACHE_DEADLINE_MS = 100;
+const REQUEST_TIMEOUT_MS = 15_000;
+const CACHE_OPERATION_MS = 2_000;
+const RECENT_CLIP_LIMIT = 8;
+const MAX_CONCURRENT_REQUESTS = 2;
+const VOICE_AUDIO_TYPE = VOICE_CLIP_TYPE.toLowerCase();
+
+export function recordedCacheKey(text: string, profile: string): string {
+  return JSON.stringify([RECORDED_AUDIO_NAMESPACE, profile, text]);
 }
 
 function mergeDependencies(dependencies: readonly VoiceDependencies[]): VoiceDependencies {
@@ -148,6 +204,12 @@ function getAudioFactory(dependencies: VoiceDependencies): ((url: string) => Aud
   return (url: string) => new (candidate as new (url: string) => AudioLike)(url);
 }
 
+function getFetch(dependencies: VoiceDependencies): FetchLike | undefined {
+  if (dependencies.fetch) return dependencies.fetch;
+  const candidate = browserGlobal().fetch;
+  return typeof candidate === 'function' ? candidate.bind(globalThis) as FetchLike : undefined;
+}
+
 function normalizeBrowserText(text: string): string {
   return text.replace(/\bEh\b/g, 'A,');
 }
@@ -175,6 +237,76 @@ function clipBlob(value: unknown): value is Blob {
   return typeof Blob !== 'undefined' && value instanceof Blob;
 }
 
+function opusMime(value: string | undefined): boolean {
+  if (!value) return false;
+  const normalized = value.toLowerCase().replace(/\s+/g, ' ').trim();
+  if (normalized === VOICE_AUDIO_TYPE) return true;
+  return normalized.startsWith('audio/ogg;') && /(?:^|[; ])codecs\s*=\s*opus(?:[; ]|$)/.test(normalized);
+}
+
+function cachedClip(value: unknown): value is Blob {
+  return clipBlob(value) && value.size > 0 && value.size <= MAX_VOICE_CLIP_BYTES && opusMime(value.type);
+}
+
+function shaHex(bytes: Uint8Array): string {
+  let output = '';
+  for (const byte of bytes) output += byte.toString(16).padStart(2, '0');
+  return output;
+}
+
+function scopeURL(dependencies: VoiceDependencies, documentLike: DocumentLike | undefined): URL | undefined {
+  const raw = dependencies.scope ?? documentLike?.baseURI;
+  if (!raw) return undefined;
+  try {
+    const location = browserGlobal().location as { href?: string } | undefined;
+    const url = new URL(raw, location?.href);
+    return new URL('./', url);
+  } catch {
+    return undefined;
+  }
+}
+
+function indexReference(dependencies: VoiceDependencies, documentLike: DocumentLike | undefined): string | undefined {
+  const explicit = dependencies.indexRef;
+  if (explicit !== undefined) return explicit;
+  try {
+    return documentLike?.querySelector?.('meta[name="keycraft-voice-index"]')?.content ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function sameScope(request: URL, response: ResponseLike, scope: URL): boolean {
+  if (request.origin !== scope.origin || response.redirected === true) return false;
+  const scopePath = scope.pathname.endsWith('/') ? scope.pathname : `${scope.pathname}/`;
+  if (!request.pathname.startsWith(scopePath)) return false;
+  if (response.url) {
+    try {
+      const actual = new URL(response.url, request.href);
+      if (actual.href !== request.href || actual.origin !== scope.origin || !actual.pathname.startsWith(scopePath)) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+function responseSuccessful(response: ResponseLike): boolean {
+  if (response.ok === false) return false;
+  return response.status === undefined || (response.status >= 200 && response.status < 300);
+}
+
+function responseLength(response: ResponseLike): number | undefined {
+  try {
+    const value = response.headers?.get('content-length');
+    if (!value) return undefined;
+    const length = Number(value);
+    return Number.isSafeInteger(length) && length >= 0 ? length : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function createVoice(
   onStatus: (state: VoiceState) => void,
   onPlaying: (playing: boolean) => void,
@@ -182,94 +314,115 @@ export function createVoice(
 ): VoiceController {
   const dependencies = mergeDependencies(injected);
   const globals = browserGlobal();
+  const documentLike = dependencies.document ?? (globals.document as DocumentLike | undefined);
   const speechSynthesis = getSpeechSynthesis(dependencies);
   const utteranceConstructor = getUtteranceConstructor(dependencies);
   const audioFactory = getAudioFactory(dependencies);
-  const workerFactory: (() => WorkerLike) | undefined = dependencies.workerFactory ?? (typeof Worker === 'undefined'
-    ? undefined
-    : () => new Worker(new URL('./voice-worker.ts', import.meta.url), { type: 'module' }));
-  const directWorker = dependencies.worker;
+  const fetchLike = getFetch(dependencies);
   const cacheAdapter = dependencies.cache;
   const indexedDatabase = dependencies.indexedDB ?? (globals.indexedDB as IDBFactory | undefined);
   const storage = getStorage(dependencies);
-  const navigatorLike = dependencies.navigator ?? (globals.navigator as { onLine?: boolean; speechSynthesis?: SpeechSynthesisLike } | undefined);
+  const navigatorLike = dependencies.navigator ??
+    (globals.navigator as { onLine?: boolean; speechSynthesis?: SpeechSynthesisLike } | undefined);
+  const urlApi = dependencies.URL ?? globals.URL as { createObjectURL?: (value: Blob) => string; revokeObjectURL?: (url: string) => void } | undefined;
+  const scope = scopeURL(dependencies, documentLike);
+  const literalIndexRef = indexReference(dependencies, documentLike);
+  const catalogAvailable = Boolean(fetchLike && scope && literalIndexRef && VOICE_INDEX_REF.test(literalIndexRef));
   const browserAvailable = Boolean(speechSynthesis && utteranceConstructor);
-  const neuralAvailable = Boolean(audioFactory && (workerFactory || directWorker || cacheAdapter || indexedDatabase));
+  let recordedAvailable = false;
+  if (audioFactory && catalogAvailable) {
+    try {
+      const probe = audioFactory('');
+      const support = probe.canPlayType?.(VOICE_CLIP_TYPE)?.toLowerCase().trim();
+      recordedAvailable = support === 'probably' || support === 'maybe';
+    } catch {
+      recordedAvailable = false;
+    }
+  }
+  const neuralAvailable = recordedAvailable;
   const deadlineMs = dependencies.cacheDeadlineMs ?? CACHE_DEADLINE_MS;
-  const workerTimeoutMs = dependencies.workerTimeoutMs ?? WORKER_TIMEOUT_MS;
+  const requestTimeoutMs = dependencies.requestTimeoutMs ?? REQUEST_TIMEOUT_MS;
+  const cacheOperationMs = dependencies.cacheOperationMs ?? CACHE_OPERATION_MS;
   const schedule = dependencies.setTimeout ?? ((handler: () => void, delay: number) => globalThis.setTimeout(handler, delay));
   const cancelSchedule = dependencies.clearTimeout ?? ((handle: unknown) => globalThis.clearTimeout(handle as ReturnType<typeof setTimeout>));
   const online = (): boolean => dependencies.online ?? navigatorLike?.onLine !== false;
 
   let enabledPreference = true;
-  let enginePreference: VoiceEngine | undefined;
+  let savedEngine: VoiceEngine | undefined;
   try {
     enabledPreference = storage?.getItem(VOICE_PREFERENCE_KEY) !== 'off';
-    const savedEngine = storage?.getItem(VOICE_ENGINE_KEY);
-    if (savedEngine === 'neural' || savedEngine === 'browser') enginePreference = savedEngine;
+    const value = storage?.getItem(VOICE_ENGINE_KEY);
+    if (value === 'neural' || value === 'browser') savedEngine = value;
   } catch {
     enabledPreference = true;
   }
-
+  const initialEngine: VoiceEngine = savedEngine ?? (neuralAvailable ? 'neural' : 'browser');
   const state: VoiceState = {
     enabled: enabledPreference && (neuralAvailable || browserAvailable),
-    engine: enginePreference === 'browser' && browserAvailable ? 'browser' : neuralAvailable ? 'neural' : 'browser',
+    engine: initialEngine,
     neuralAvailable,
     browserAvailable,
-    message: !enabledPreference ? 'Spoken prompts off.' : neuralAvailable || browserAvailable ? 'Spoken prompts on.' : 'Speech unavailable.',
+    downloading: false,
+    message: !enabledPreference ? 'Spoken prompts off.' :
+      initialEngine === 'browser' && !browserAvailable ? 'Browser voice is unavailable. Follow the written prompt.' :
+      initialEngine === 'neural' && !neuralAvailable ? 'Recorded voice is unavailable in this browser.' :
+      initialEngine === 'browser' ? 'Using browser voice.' : 'Using recorded voice.',
   };
 
   let generation = 0;
   let disposed = false;
-  let foregroundText: string | undefined;
-  let activePlayback: {
-    token: number;
-    text: string;
-    audio?: AudioLike;
-    url?: string;
-    started: boolean;
-    watchdog?: unknown;
-  } | undefined;
-  let worker: WorkerLike | undefined = directWorker;
-  let workerRequest = 0;
-  let activeJob: Job | undefined;
-  let activeGenerateResolve: ((value: unknown) => void) | undefined;
-  let workerTimer: unknown;
-  let foregroundLookup: number | undefined;
-  let warmGeneration = 0;
-  const queue: Job[] = [];
-  const pendingJobs = new Map<string, Job>();
-  const recentClips = new Map<string, Blob>();
+  let index: Map<string, ClipMetadata> | undefined;
+  let indexPromise: Promise<VoiceIndex | undefined> | undefined;
+  let activePlayback: Playback | undefined;
+  let downloadGeneration = 0;
   let databasePromise: Promise<IDBDatabase | undefined> | undefined;
-
-  interface Job {
-    key: string;
-    text: string;
-    priority: number;
-    resolve: (result: Preparation) => void;
-    promise: Promise<Preparation>;
-  }
+  const recentClips = new Map<string, Blob>();
+  const queue: QueueJob[] = [];
+  const pendingJobs = new Map<string, QueueJob>();
+  const activeJobs = new Set<QueueJob>();
+  const activeControllers = new Set<AbortController>();
+  let activeBulk = 0;
+  const fallbackTokens = new Set<number>();
+  const savedKeys = new Map<string, number>();
 
   const emitState = (patch?: Partial<VoiceState>): void => {
     if (patch) Object.assign(state, patch);
-    onStatus({ ...state, warming: state.warming ? { ...state.warming } : undefined });
+    onStatus({
+      ...state,
+      catalog: state.catalog ? { ...state.catalog } : undefined,
+    });
   };
 
   const setMessage = (message: string): void => emitState({ message });
+  const isCurrent = (token: number): boolean => !disposed && token === generation;
+  const recordedMode = (): boolean => state.enabled && state.engine === 'neural' && recordedAvailable && !disposed;
 
-  const persist = (): void => {
-    try {
-      if (state.enabled) storage?.setItem(VOICE_PREFERENCE_KEY, 'on');
-      else storage?.setItem(VOICE_PREFERENCE_KEY, 'off');
-      storage?.setItem(VOICE_ENGINE_KEY, state.engine);
-    } catch {
-      // Voice settings are best effort and never gate practice.
-    }
+  const rememberClip = (key: string, clip: Blob): void => {
+    recentClips.delete(key);
+    recentClips.set(key, clip);
+    while (recentClips.size > RECENT_CLIP_LIMIT) recentClips.delete(recentClips.keys().next().value!);
   };
 
-  const isCurrent = (token: number): boolean => !disposed && token === generation;
+  const markSaved = (clip: ClipMetadata): void => {
+    const catalog = state.catalog;
+    if (disposed || !catalog || savedKeys.has(clip.key)) return;
+    savedKeys.set(clip.key, clip.bytes);
+    catalog.saved += 1;
+    catalog.bytesSaved += clip.bytes;
+    emitState();
+  };
 
-  const releasePlayback = (playback: NonNullable<typeof activePlayback>): void => {
+  const unmarkSaved = (key: string): void => {
+    const catalog = state.catalog;
+    const size = savedKeys.get(key);
+    if (!catalog || size === undefined) return;
+    savedKeys.delete(key);
+    catalog.saved -= 1;
+    catalog.bytesSaved -= size;
+    emitState();
+  };
+
+  const releasePlayback = (playback: Playback): void => {
     if (playback.watchdog !== undefined) cancelSchedule(playback.watchdog);
     playback.watchdog = undefined;
     if (playback.started) {
@@ -278,16 +431,13 @@ export function createVoice(
     }
   };
 
-  const revokePlayback = (playback: NonNullable<typeof activePlayback>): void => {
+  const revokePlayback = (playback: Playback): void => {
     releasePlayback(playback);
     playback.audio?.pause?.();
-    if (playback.url) {
-      const urlApi = dependencies.URL ?? globals.URL as { revokeObjectURL?: (url: string) => void } | undefined;
-      urlApi?.revokeObjectURL?.(playback.url);
-    }
+    if (playback.url) urlApi?.revokeObjectURL?.(playback.url);
   };
 
-  const finishPlayback = (token: number, message?: string, expected?: NonNullable<typeof activePlayback>): void => {
+  const finishPlayback = (token: number, message?: string, expected?: Playback): void => {
     const playback = activePlayback;
     if (!playback || playback.token !== token || (expected !== undefined && playback !== expected)) return;
     revokePlayback(playback);
@@ -295,9 +445,9 @@ export function createVoice(
     if (message !== undefined) setMessage(message);
   };
 
-  const beginPlayback = (token: number, expected?: NonNullable<typeof activePlayback>): void => {
+  const beginPlayback = (token: number, expected: Playback): void => {
     const playback = activePlayback;
-    if (!playback || playback.token !== token || (expected !== undefined && playback !== expected) || playback.started || !isCurrent(token)) return;
+    if (!playback || playback !== expected || playback.token !== token || playback.started || !isCurrent(token)) return;
     playback.started = true;
     onPlaying(true);
     if (!isCurrent(token) || activePlayback !== playback) return;
@@ -310,14 +460,12 @@ export function createVoice(
     }, timeout);
   };
 
-
   const speakBrowser = (text: string, token: number): void => {
     if (!isCurrent(token) || !browserAvailable || !speechSynthesis || !utteranceConstructor) return;
-    const playback: NonNullable<typeof activePlayback> = { token, text, started: false };
+    const playback: Playback = { token, text, started: false };
     activePlayback = playback;
-    let utterance: SpeechUtteranceLike;
     try {
-      utterance = new utteranceConstructor(normalizeBrowserText(text));
+      const utterance = new utteranceConstructor(normalizeBrowserText(text));
       utterance.lang = 'en-US';
       utterance.onstart = () => beginPlayback(token, playback);
       utterance.onend = () => finishPlayback(token, undefined, playback);
@@ -333,26 +481,29 @@ export function createVoice(
   };
 
   const playAudio = (clip: Blob, text: string, token: number, key: string): void => {
-    const urlApi = dependencies.URL ?? globalThis.URL;
     let url: string | undefined;
-    let playback: NonNullable<typeof activePlayback> | undefined;
-    const fail = (error: unknown) => {
-      if (!isCurrent(token)) return;
-      if (playback) {
-        if (activePlayback !== playback) return;
-        finishPlayback(token, undefined, playback);
-      } else if (url) urlApi.revokeObjectURL?.(url);
-      fallbackAfterNeuralFailure(text, token, key, isNotAllowed(error));
+    let playback: Playback | undefined;
+    const fail = (error: unknown): void => {
+      if (!isCurrent(token) || (playback && activePlayback !== playback)) return;
+      if (playback && activePlayback === playback) finishPlayback(token, undefined, playback);
+      else if (url) urlApi?.revokeObjectURL?.(url);
+      if (isNotAllowed(error)) {
+        setMessage('Select Replay prompt to allow audio playback.');
+        return;
+      }
+      recentClips.delete(key);
+      unmarkSaved(key);
+      void cacheDelete(key);
+      fallbackAfterRecordedFailure(text, token);
     };
     try {
-      if (!audioFactory) throw new Error('Audio playback is unavailable');
-      url = urlApi.createObjectURL?.(clip);
-      if (!url) throw new Error('Audio object URLs are unavailable');
+      if (!audioFactory || !urlApi?.createObjectURL) throw new Error('Recorded audio playback is unavailable');
+      url = urlApi.createObjectURL(clip);
       const audio = audioFactory(url);
-      const current = { token, text, audio, url, started: false };
-      activePlayback = playback = current;
-      audio.onplaying = () => beginPlayback(token, current);
-      audio.onended = () => finishPlayback(token, 'Kokoro voice ready.', current);
+      playback = { token, text, audio, url, started: false };
+      activePlayback = playback;
+      audio.onplaying = () => beginPlayback(token, playback!);
+      audio.onended = () => finishPlayback(token, 'Recorded voice ready.', playback);
       audio.onerror = fail;
       void Promise.resolve(audio.play()).catch(fail);
     } catch (error) {
@@ -413,7 +564,7 @@ export function createVoice(
       }
       const database = await openDatabase();
       if (!database) return false;
-      return await new Promise<boolean>(resolve => {
+      return await new Promise<boolean>((resolve) => {
         const transaction = database.transaction(VOICE_CACHE_STORE, 'readwrite');
         transaction.objectStore(VOICE_CACHE_STORE).put(value, key);
         transaction.oncomplete = () => resolve(true);
@@ -445,10 +596,10 @@ export function createVoice(
     }
   };
 
-  const withinCacheDeadline = async <T>(operation: Promise<T>): Promise<T | undefined> => {
+  const withTimeout = async <T>(operation: Promise<T>, timeoutMs: number): Promise<T | undefined> => {
     let timer: unknown;
     const timeout = new Promise<undefined>((resolve) => {
-      timer = schedule(() => resolve(undefined), deadlineMs);
+      timer = schedule(() => resolve(undefined), Math.max(0, timeoutMs));
     });
     try {
       return await Promise.race([operation, timeout]);
@@ -457,202 +608,279 @@ export function createVoice(
     }
   };
 
-  const terminateWorker = (): void => {
-    if (workerTimer !== undefined) cancelSchedule(workerTimer);
-    workerTimer = undefined;
-    const reusable = worker === directWorker && !worker?.terminate;
-    worker?.terminate?.();
-    worker = reusable ? directWorker : undefined;
-  };
-
-  const generate = (job: Job): Promise<unknown> => new Promise((resolve) => {
-    activeGenerateResolve = resolve;
-    if (!isGenerationAllowed()) {
-      activeGenerateResolve = undefined;
-      resolve(undefined);
-      return;
+  const digestBytes = async (bytes: Uint8Array<ArrayBuffer>): Promise<string | undefined> => {
+    if (dependencies.sha256) {
+      try {
+        const value = await dependencies.sha256(bytes);
+        return value.toLowerCase();
+      } catch {
+        return undefined;
+      }
     }
     try {
-      const instance = worker ?? workerFactory?.();
-      if (!instance) {
-        activeGenerateResolve = undefined;
-        resolve(undefined);
-        return;
-      }
-      worker = instance;
-      const requestId = ++workerRequest;
-      const timeout = schedule(() => {
-        if (worker !== instance || activeJob !== job) return;
-        if (workerTimer !== undefined) cancelSchedule(workerTimer);
-        workerTimer = undefined;
-        instance.onmessage = null;
-        instance.onerror = null;
-        activeGenerateResolve = undefined;
-        terminateWorker();
-        resolve(undefined);
-      }, workerTimeoutMs);
-      workerTimer = timeout;
-      const finish = (value: unknown): void => {
-        if (worker !== instance || activeJob !== job) return;
-        if (workerTimer !== undefined) cancelSchedule(workerTimer);
-        workerTimer = undefined;
-        instance.onmessage = null;
-        instance.onerror = null;
-        activeGenerateResolve = undefined;
-        resolve(value);
-      };
-      instance.onmessage = (event) => {
-        const data = event.data;
-        if (!data || (data.id !== undefined && data.id !== requestId)) return;
-        if (data.status) {
-          if ((state.warming || foregroundText === job.text) && state.message !== data.status) setMessage(data.status);
-          return;
-        }
-        if (data.error) {
-          finish(undefined);
-          terminateWorker();
-          return;
-        }
-        finish(data.audio);
-      };
-      instance.onerror = () => {
-        finish(undefined);
-        terminateWorker();
-      };
-      instance.postMessage({ id: requestId, text: job.text, voice: NEURAL_VOICE, speed: NEURAL_SPEED });
+      const cryptoLike = globals.crypto as Crypto | undefined;
+      if (!cryptoLike?.subtle) return undefined;
+      const hash = await cryptoLike.subtle.digest('SHA-256', bytes);
+      return shaHex(new Uint8Array(hash));
     } catch {
-      activeGenerateResolve = undefined;
-      terminateWorker();
-      resolve(undefined);
+      return undefined;
     }
-  });
+  };
 
-  const isGenerationAllowed = (): boolean => state.enabled && state.engine === 'neural' && state.neuralAvailable && online() && !disposed;
+  const abortRequests = (): void => {
+    for (const controller of activeControllers) controller.abort();
+    activeControllers.clear();
+  };
 
-  const settleJob = (job: Job, result: Preparation): void => {
+  const readBody = async (response: ResponseLike, limit: number): Promise<Uint8Array<ArrayBuffer> | undefined> => {
+    const length = responseLength(response);
+    if (length !== undefined && length > limit) return undefined;
+    if (!response.body) {
+      const buffer = await response.arrayBuffer?.();
+      return buffer && buffer.byteLength <= limit ? new Uint8Array(buffer) : undefined;
+    }
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (value.byteLength === 0) continue;
+        total += value.byteLength;
+        if (total > limit) return undefined;
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    const bytes = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return bytes;
+  };
+
+  const fetchBytes = async (request: URL, limit: number): Promise<Uint8Array<ArrayBuffer> | undefined> => {
+    if (!fetchLike || !scope || !sameScope(request, { url: request.href }, scope)) return undefined;
+    const controller = new AbortController();
+    activeControllers.add(controller);
+    const read = async () => {
+      const response = await fetchLike(request.href, {
+        redirect: 'error', credentials: 'same-origin', signal: controller.signal,
+      });
+      if (!responseSuccessful(response) || !sameScope(request, response, scope)) return undefined;
+      return readBody(response, limit);
+    };
+    try {
+      const bytes = await withTimeout(read(), requestTimeoutMs);
+      return controller.signal.aborted ? undefined : bytes;
+    } catch {
+      return undefined;
+    } finally {
+      controller.abort();
+      activeControllers.delete(controller);
+    }
+  };
+
+  const fetchIndex = async (): Promise<VoiceIndex | undefined> => {
+    if (!recordedMode() || !scope) return undefined;
+    const reference = indexReference(dependencies, documentLike);
+    if (!reference || !VOICE_INDEX_REF.test(reference)) return undefined;
+    const bytes = await fetchBytes(new URL(reference, scope.href), MAX_VOICE_INDEX_BYTES);
+    if (!bytes || await digestBytes(bytes) !== reference.slice('./assets/voice-index.'.length, -'.json'.length)) {
+      return undefined;
+    }
+    try {
+      return parseVoiceIndex(JSON.parse(new TextDecoder().decode(bytes)));
+    } catch {
+      return undefined;
+    }
+  };
+
+  const loadIndex = async (): Promise<Map<string, ClipMetadata> | undefined> => {
+    if (index) return index;
+    if (!recordedMode()) return undefined;
+    const pending = indexPromise ??= fetchIndex();
+    try {
+      const loaded = await pending;
+      if (!loaded || !recordedMode()) return undefined;
+      if (!index) {
+        index = new Map(loaded.clips.map(([text, digest, bytes]) => [text, {
+          digest, bytes, key: recordedCacheKey(text, loaded.profile),
+        }]));
+        emitState({ catalog: {
+          saved: 0, bytesSaved: 0, total: index.size, totalBytes: loaded.totalBytes,
+          attribution: loaded.attribution,
+        } });
+      }
+      return index;
+    } finally {
+      if (indexPromise === pending) indexPromise = undefined;
+    }
+  };
+
+  const fetchClip = async (clip: ClipMetadata): Promise<Blob | undefined> => {
+    if (!recordedMode() || !scope || !online()) return undefined;
+    const bytes = await fetchBytes(new URL(`./voice/${clip.digest}.opus`, scope.href), clip.bytes);
+    if (!bytes || bytes.byteLength !== clip.bytes || !isOggOpus(bytes) || await digestBytes(bytes) !== clip.digest) {
+      return undefined;
+    }
+    return new Blob([bytes], { type: VOICE_CLIP_TYPE });
+  };
+
+  const releaseSlot = (job: QueueJob): void => {
+    if (activeJobs.delete(job) && job.bulk) activeBulk -= 1;
+    pumpQueue();
+  };
+
+  const settleJob = (job: QueueJob, blob?: Blob): void => {
     if (pendingJobs.get(job.key) !== job) return;
     pendingJobs.delete(job.key);
-    if (activeJob === job) activeJob = undefined;
-    job.resolve(result);
-    pumpQueue();
+    job.resolve(blob);
+    job.finish();
+    releaseSlot(job);
   };
 
-  const runJob = async (job: Job): Promise<void> => {
-    if (!isGenerationAllowed()) {
-      settleJob(job, 'unavailable');
+  const runJob = async (job: QueueJob): Promise<void> => {
+    if (!recordedMode()) {
+      settleJob(job);
       return;
     }
-    const existing = await withinCacheDeadline(cacheGet(job.key));
-    if (activeJob !== job) return;
-    if (clipBlob(existing)) {
-      settleJob(job, 'cached');
+    const existing = await withTimeout(cacheGet(job.key), cacheOperationMs);
+    if (pendingJobs.get(job.key) !== job) return;
+    if (cachedClip(existing)) {
+      rememberClip(job.key, existing);
+      markSaved(job.clip);
+      settleJob(job, existing);
       return;
     }
-    const generated = recentClips.get(job.key) ?? await generate(job);
-    if (activeJob !== job) return;
-    if (!clipBlob(generated)) {
-      settleJob(job, 'unavailable');
+    unmarkSaved(job.key);
+    const fetched = recentClips.get(job.key) ?? await fetchClip(job.clip);
+    if (pendingJobs.get(job.key) !== job) return;
+    if (!fetched) {
+      settleJob(job);
       return;
     }
-    if (job.priority > 1) {
-      recentClips.delete(job.key);
-      recentClips.set(job.key, generated);
-      if (recentClips.size > RECENT_CLIP_LIMIT) recentClips.delete(recentClips.keys().next().value!);
-    }
-    const stored = await withinCacheDeadline(cachePut(job.key, generated));
-    settleJob(job, stored ? 'cached' : recentClips.has(job.key) ? 'temporary' : 'unavailable');
+    rememberClip(job.key, fetched);
+    // Playback can use the verified bytes immediately; bulk progress waits for the write.
+    job.resolve(fetched);
+    const write = cachePut(job.key, fetched).then(saved => {
+      if (saved) markSaved(job.clip);
+    });
+    releaseSlot(job);
+    await withTimeout(write, cacheOperationMs);
+    settleJob(job);
   };
 
-  const pumpQueue = (): void => {
-    if (foregroundLookup !== undefined || activeJob || queue.length === 0 || !isGenerationAllowed()) return;
-    queue.sort((left, right) => right.priority - left.priority);
-    const job = queue.shift()!;
-    activeJob = job;
-    void runJob(job).catch(() => settleJob(job, 'unavailable'));
-  };
+  function pumpQueue(): void {
+    while (activeJobs.size < MAX_CONCURRENT_REQUESTS && queue.length) {
+      queue.sort((left, right) => right.priority - left.priority);
+      const nextIndex = queue.findIndex(job => job.priority > 1 || activeBulk === 0);
+      if (nextIndex < 0) return;
+      const [job] = queue.splice(nextIndex, 1);
+      activeJobs.add(job);
+      if (job.bulk) activeBulk += 1;
+      void runJob(job).catch(() => settleJob(job));
+    }
+  }
 
-  const enqueue = (text: string, priority: number): Promise<Preparation> => {
-    if (!isGenerationAllowed()) return Promise.resolve('unavailable');
-    const key = voiceCacheKey(text);
-    const existing = pendingJobs.get(key);
+  const enqueue = (clip: ClipMetadata, priority: number, bulk = false): QueueJob => {
+    const existing = pendingJobs.get(clip.key);
     if (existing) {
       existing.priority = Math.max(existing.priority, priority);
-      return existing.promise;
+      if (priority > 1 && !activeJobs.has(existing)) existing.bulk = false;
+      return existing;
     }
-    const { promise, resolve } = Promise.withResolvers<Preparation>();
-    const job: Job = { key, text, priority, resolve, promise };
-    pendingJobs.set(key, job);
+    const ready = Promise.withResolvers<Blob | undefined>();
+    const done = Promise.withResolvers<void>();
+    const job: QueueJob = {
+      key: clip.key, clip, priority, bulk,
+      ready: ready.promise, resolve: ready.resolve, done: done.promise, finish: done.resolve,
+    };
+    pendingJobs.set(job.key, job);
     queue.push(job);
     pumpQueue();
-    return promise;
+    return job;
   };
 
   const cancelQueue = (): void => {
+    abortRequests();
     const jobs = [...pendingJobs.values()];
-    const activeResolver = activeGenerateResolve;
-    activeGenerateResolve = undefined;
     queue.length = 0;
     pendingJobs.clear();
-    activeJob = undefined;
-    terminateWorker();
-    activeResolver?.(undefined);
-    for (const job of jobs) job.resolve('unavailable');
+    activeJobs.clear();
+    activeBulk = 0;
+    for (const job of jobs) {
+      job.resolve(undefined);
+      job.finish();
+    }
   };
 
-  const fallbackAfterNeuralFailure = (text: string, token: number, key: string, notAllowed: boolean): void => {
-    if (!isCurrent(token)) return;
-    if (notAllowed) {
-      setMessage('Select Replay prompt to allow audio playback.');
+  const fallbackAfterRecordedFailure = (text: string, token: number): void => {
+    if (!isCurrent(token) || fallbackTokens.has(token)) return;
+    fallbackTokens.add(token);
+    if (browserAvailable) {
+      setMessage('Recorded voice unavailable. Using browser voice.');
+      speakBrowser(text, token);
+    } else {
+      setMessage('Recorded voice unavailable. Replay to try again.');
+    }
+  };
+
+  const playRecorded = async (text: string, token: number): Promise<void> => {
+    const started = typeof performance === 'undefined' ? Date.now() : performance.now();
+    const remaining = (): number => Math.max(0, deadlineMs - (
+      (typeof performance === 'undefined' ? Date.now() : performance.now()) - started
+    ));
+    const loaded = await withTimeout(loadIndex(), remaining());
+    if (!loaded || remaining() <= 0 || !isCurrent(token)) {
+      if (isCurrent(token)) fallbackAfterRecordedFailure(text, token);
       return;
     }
-    recentClips.delete(key);
-    void cacheDelete(key);
-    if (browserAvailable) {
-      setMessage('Neural voice unavailable. Using browser voice.');
-      speakBrowser(text, token);
-    } else setMessage('Neural voice unavailable. Replay to try again.');
-  };
-
-  const playNeural = async (text: string, token: number): Promise<void> => {
-    const key = voiceCacheKey(text);
-    foregroundLookup = token;
-    const cached = recentClips.get(key) ?? await withinCacheDeadline(cacheGet(key));
-    if (foregroundLookup === token) foregroundLookup = undefined;
-    if (isCurrent(token)) {
-      if (clipBlob(cached)) playAudio(cached, text, token, key);
-      else {
-        if (browserAvailable) speakBrowser(text, token);
-        if (isGenerationAllowed()) {
-          if (!browserAvailable) setMessage('Neural voice is preparing. Replay when it is ready.');
-          void enqueue(text, 3).then(result => {
-            if (!isCurrent(token)) return;
-            setMessage(result === 'unavailable' ? 'Neural voice could not prepare this prompt. Replay to try again.' :
-              'Neural prompt ready. Replay to listen.');
-          });
-        } else if (!browserAvailable) setMessage('Voice clip is not cached. Follow the written prompt.');
-      }
+    const clip = loaded.get(text);
+    if (!clip) {
+      fallbackAfterRecordedFailure(text, token);
+      return;
     }
-    pumpQueue();
+    const cached = recentClips.get(clip.key);
+    if (cached) {
+      playAudio(cached, text, token, clip.key);
+      return;
+    }
+    const blob = await withTimeout(enqueue(clip, 3).ready, remaining());
+    if (!isCurrent(token) || fallbackTokens.has(token)) return;
+    if (blob && remaining() > 0) {
+      playAudio(blob, text, token, clip.key);
+      return;
+    }
+    fallbackAfterRecordedFailure(text, token);
   };
 
   const play = (text: string): void => {
     stop();
     if (!text || !state.enabled) return;
     const token = generation;
-    if (state.engine === 'browser' || !state.neuralAvailable) {
+    if (state.engine === 'browser') {
+      if (browserAvailable) speakBrowser(text, token);
+      else setMessage('Browser voice is unavailable. Follow the written prompt.');
+      return;
+    }
+    if (!recordedAvailable) {
       if (browserAvailable) speakBrowser(text, token);
       else setMessage('Speech is unavailable. Replay when audio is available.');
       return;
     }
-    foregroundText = text;
-    void playNeural(text, token).catch(() => {
-      if (isCurrent(token)) setMessage('Voice is unavailable. Replay to try again.');
+    void playRecorded(text, token).catch(() => {
+      if (isCurrent(token)) fallbackAfterRecordedFailure(text, token);
     });
   };
 
   const stop = (): void => {
     generation += 1;
-    foregroundText = undefined;
+    fallbackTokens.clear();
     speechSynthesis?.cancel();
     const playback = activePlayback;
     activePlayback = undefined;
@@ -660,75 +888,97 @@ export function createVoice(
   };
 
   const prepare = (texts: Iterable<string>): void => {
-    if (!isGenerationAllowed()) return;
-    for (const text of uniqueTexts(texts)) void enqueue(text, 2);
-  };
-
-  const warm = (texts: Iterable<string>): void => {
+    if (!recordedMode()) return;
     const list = uniqueTexts(texts);
-    const token = ++warmGeneration;
-    if (!isGenerationAllowed()) {
-      setMessage(state.engine === 'browser' ? 'Browser voice selected; neural warmup skipped.' : 'Voice warmup is unavailable while muted or offline.');
-      return;
-    }
-    state.warming = { done: 0, total: list.length };
-    setMessage('Preparing neural voice (~90 MB model)…');
-    void (async () => {
-      let prepared = 0;
+    void loadIndex().then(loaded => {
+      if (!loaded || !recordedMode()) return;
       for (const text of list) {
-        if (token !== warmGeneration) return;
-        if (!isGenerationAllowed()) break;
-        const result = await enqueue(text, 1);
-        if (token !== warmGeneration) return;
-        if (result === 'cached') prepared += 1;
-        emitState({ warming: { done: prepared, total: list.length } });
+        const clip = loaded.get(text);
+        if (clip) void enqueue(clip, 2);
       }
-      if (token !== warmGeneration) return;
-      emitState({
-        warming: undefined,
-        message: prepared === list.length ? 'Neural voice catalog ready.' :
-          `Prepared ${prepared}/${list.length} clips. Warm the catalog again to retry missing clips.`,
-      });
-    })().catch(() => {
-      if (token === warmGeneration) emitState({ warming: undefined, message: 'Neural voice warmup could not finish.' });
     });
   };
 
+  const downloadCatalog = (): void => {
+    if (state.downloading || !recordedMode()) return;
+    const token = ++downloadGeneration;
+    emitState({ downloading: true, message: 'Downloading recorded voice catalog…' });
+    void (async () => {
+      const loaded = await loadIndex();
+      if (token !== downloadGeneration) return;
+      if (!loaded || !state.catalog) {
+        emitState({ downloading: false, message: 'Recorded voice catalog could not load. Retry to continue.' });
+        return;
+      }
+      for (const clip of loaded.values()) {
+        if (token !== downloadGeneration) return;
+        await enqueue(clip, 1, true).done;
+      }
+      if (token !== downloadGeneration) return;
+      const { saved, total } = state.catalog;
+      emitState({ downloading: false, message: saved === total ? 'Recorded voice catalog ready.' :
+        `Recorded voice catalog incomplete: ${saved}/${total} clips saved. Retry to continue.` });
+    })().catch(() => {
+      if (token === downloadGeneration) {
+        emitState({ downloading: false, message: 'Recorded voice catalog could not finish. Retry to continue.' });
+      }
+    });
+  };
+
+  const persist = (): void => {
+    try {
+      storage?.setItem(VOICE_PREFERENCE_KEY, state.enabled ? 'on' : 'off');
+      storage?.setItem(VOICE_ENGINE_KEY, state.engine);
+    } catch {
+      // Voice settings are best effort and never gate practice.
+    }
+  };
+
   const setEnabled = (value: boolean): void => {
-    const next = value && (state.neuralAvailable || state.browserAvailable);
+    const next = value && (neuralAvailable || browserAvailable);
     if (!next) {
-      warmGeneration += 1;
+      downloadGeneration += 1;
       stop();
       cancelQueue();
-      state.warming = undefined;
+      state.downloading = false;
     }
     state.enabled = next;
     persist();
-    setMessage(next ? 'Spoken prompts on.' : 'Spoken prompts off.');
+    setMessage(next
+      ? state.engine === 'browser' ? (browserAvailable ? 'Using browser voice.' : 'Browser voice is unavailable. Follow the written prompt.')
+        : neuralAvailable ? 'Using recorded voice.' : 'Recorded voice is unavailable in this browser.'
+      : 'Spoken prompts off.');
+    if (next && state.engine === 'neural') void loadIndex();
   };
 
   const setEngine = (engine: VoiceEngine): void => {
     if (state.engine === engine) return;
-    warmGeneration += 1;
+    downloadGeneration += 1;
     stop();
     cancelQueue();
-    state.warming = undefined;
+    state.downloading = false;
     state.engine = engine;
     persist();
-    setMessage(engine === 'browser' ? 'Using browser voice.' : state.neuralAvailable ? 'Using Kokoro voice.' : 'Kokoro voice is unavailable.');
+    setMessage(engine === 'browser'
+      ? browserAvailable ? 'Using browser voice.' : 'Browser voice is unavailable. Follow the written prompt.'
+      : neuralAvailable ? 'Using recorded voice.' : 'Recorded voice is unavailable in this browser.');
+    if (engine === 'neural' && state.enabled) void loadIndex();
   };
 
   const dispose = (): void => {
     if (disposed) return;
     disposed = true;
-    warmGeneration += 1;
+    downloadGeneration += 1;
     stop();
     cancelQueue();
     recentClips.clear();
     databasePromise = undefined;
   };
 
-  const controller: VoiceController = { state, play, stop, prepare, warm, setEnabled, setEngine, dispose };
+  // Read the release-bound index for size and attribution without fetching media.
+  if (recordedMode()) void loadIndex();
+
+  const controller: VoiceController = { state, play, stop, prepare, downloadCatalog, setEnabled, setEngine, dispose };
   emitState();
   return controller;
 }

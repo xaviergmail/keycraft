@@ -3,8 +3,25 @@ import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
 import { Script } from 'node:vm';
+import { voiceCatalog } from '../src/prompts.ts';
+import { isOggOpus, MAX_VOICE_CLIP_BYTES, MAX_VOICE_INDEX_BYTES, parseVoiceIndex, VOICE_INDEX_REF } from '../src/voice-index.ts';
 
-const [directory] = process.argv.slice(2);
+const [directory, ...options] = process.argv.slice(2);
+let preview;
+let requireVoice = false;
+
+function parseOptions(args) {
+  if (!args.length) return {};
+  if (args[0] === '--preview') {
+    if (args.length !== 4 || !/^[1-9]\d*$/.test(args[1]) || !Number.isSafeInteger(Number(args[1])) ||
+        !/^[0-9a-f]{40}$/.test(args[2]) || !/^[0-9a-f]{40}$/.test(args[3])) {
+      fail('Usage: node tools/verify-site.mjs <site> --preview <pr> <head> <merge>');
+    }
+    return { preview: { pr: args[1], head: args[2], merge: args[3] } };
+  }
+  if (args.length === 1 && args[0] === '--require-voice') return { requireVoice: true };
+  fail('Usage: node tools/verify-site.mjs <site> [--require-voice | --preview <pr> <head> <merge>]');
+}
 
 function fail(message) {
   throw new Error(message);
@@ -80,6 +97,104 @@ function parsePrecache(worker) {
   }
 }
 
+function namedMeta(text, name) {
+  const result = [];
+  for (const match of text.matchAll(/<meta\b[^>]*>/gi)) {
+    const tag = match[0];
+    const nameMatch = tag.match(/\bname\s*=\s*(["'])(.*?)\1/i);
+    if (nameMatch?.[2] !== name) continue;
+    const content = tag.match(/\bcontent\s*=\s*(["'])(.*?)\1/i)?.[2];
+    result.push({ tag, content });
+  }
+  return result;
+}
+
+function verifyPreviewMeta(index, expected) {
+  const previewMeta = namedMeta(index, 'keycraft-preview');
+  if (previewMeta.length !== 1 || previewMeta[0].content !== `${expected.pr} ${expected.head} ${expected.merge}`) {
+    fail('Preview metadata does not match the requested PR and revisions');
+  }
+  const robots = namedMeta(index, 'robots');
+  if (robots.length !== 1 || robots[0].content !== 'noindex') fail('Preview must be marked noindex');
+  if (namedMeta(index, 'keycraft-release').length) fail('Preview must not contain a production release stamp');
+  if (namedMeta(index, 'keycraft-voice-index').length) fail('Preview must not contain a voice catalog');
+}
+
+function rejectPreviewFiles(allFiles) {
+  const forbidden = /(?:^|\/)(?:manifest\.webmanifest|sw(?:\.[0-9a-f]{16})?\.js|icon(?:-\d+)?\.svg)$/i;
+  const forbiddenType = /\.(?:map|tsx?|[cm]ts|svelte|vue|onnx|bin|gguf|safetensors|pt|pth|ckpt|pb|tflite|wav|ogg|opus|mp3|m4a|aac|aiff|oga|mka|flac|webm)$/i;
+  for (const name of allFiles) {
+    if (forbidden.test(name)) fail(`Preview contains an install artifact: ${name}`);
+    if (forbiddenType.test(name)) fail(`Preview contains a disallowed file: ${name}`);
+    if (name === 'voice' || name.startsWith('voice/') || /(?:^|\/)voice-index\.[0-9a-f]{64}\.json$/i.test(name)) {
+      fail(`Preview contains narration assets: ${name}`);
+    }
+  }
+}
+
+function inspectVoiceIndex(root, index, allFiles, allowed, requiredVoice) {
+  const metas = namedMeta(index, 'keycraft-voice-index');
+  if (!metas.length) {
+    if (requiredVoice) fail('Production release is missing the voice index');
+    return undefined;
+  }
+  if (metas.length !== 1 || typeof metas[0].content !== 'string' || !VOICE_INDEX_REF.test(metas[0].content)) {
+    fail('Invalid keycraft-voice-index reference');
+  }
+  const reference = metas[0].content;
+  const name = cleanReference(reference, 'index.html');
+  if (!/^assets\/voice-index\.[0-9a-f]{64}\.json$/.test(name)) fail(`Invalid voice index path: ${reference}`);
+  const path = requireFile(root, name, 'voice index');
+  const bytes = readFileSync(path);
+  if (bytes.byteLength > MAX_VOICE_INDEX_BYTES) fail('Voice index exceeds the size limit');
+  let parsed;
+  try {
+    parsed = JSON.parse(bytes.toString('utf8'));
+  } catch (error) {
+    fail(`Invalid voice index JSON: ${error.message}`);
+  }
+  let voice;
+  try {
+    voice = parseVoiceIndex(parsed);
+  } catch (error) {
+    fail(error.message);
+  }
+  const digest = createHash('sha256').update(bytes).digest('hex');
+  if (name !== `assets/voice-index.${digest}.json`) fail('Voice index filename does not match its content');
+  if (!allFiles.includes(name)) fail(`Missing voice index: ${name}`);
+  allowed.add(name);
+  return { ...voice, name };
+}
+
+function verifyVoiceFiles(root, allFiles, allowed, cached, voice) {
+  if (!voice) return;
+  const expected = new Set(voice.clips.map(([, sha256]) => `voice/${sha256}.opus`));
+  for (const name of allFiles.filter(file => file === 'voice' || file.startsWith('voice/'))) {
+    if (!expected.has(name)) fail(`Unindexed or stale voice file: ${name}`);
+  }
+  const verified = new Set();
+  for (const [text, sha256, expectedBytes] of voice.clips) {
+    const name = `voice/${sha256}.opus`;
+    if (verified.has(name)) {
+      allowed.add(name);
+      continue;
+    }
+    const bytes = readFileSync(requireFile(root, name, `voice clip for ${JSON.stringify(text)}`));
+    if (bytes.byteLength !== expectedBytes || bytes.byteLength > MAX_VOICE_CLIP_BYTES) {
+      fail(`Wrong voice clip length: ${name}`);
+    }
+    if (createHash('sha256').update(bytes).digest('hex') !== sha256) fail(`Wrong voice clip digest: ${name}`);
+    if (!isOggOpus(bytes)) fail(`Voice clip is not Ogg Opus: ${name}`);
+    if (cached.has(name)) fail(`Voice clip must not be in the mandatory precache: ${name}`);
+    verified.add(name);
+    allowed.add(name);
+  }
+  const expectedCatalog = new Set(voiceCatalog());
+  const actualCatalog = new Set(voice.clips.map(([text]) => text));
+  for (const text of expectedCatalog) if (!actualCatalog.has(text)) fail(`Voice catalog is missing prompt: ${text}`);
+  for (const text of actualCatalog) if (!expectedCatalog.has(text)) fail(`Voice catalog has unexpected prompt: ${text}`);
+}
+
 function verify(directoryName) {
   if (!directoryName) fail('Usage: node tools/verify-site.mjs <site-directory>');
   const root = resolve(directoryName);
@@ -87,15 +202,33 @@ function verify(directoryName) {
   const allFiles = filesUnder(root);
   if (!allFiles.length) fail('Release directory is empty');
 
-  const allowed = new Set();
+  const allowed = new Set(['index.html']);
   const index = readFileSync(requireFile(root, 'index.html', 'entry HTML'), 'utf8');
-  allowed.add('index.html');
   for (const reference of referencesInHtml(index)) {
     const target = cleanReference(reference, 'index.html');
     if (target) {
       requireFile(root, target, `HTML reference ${reference}`);
       allowed.add(target);
     }
+  }
+
+  if (preview) {
+    verifyPreviewMeta(index, preview);
+    rejectPreviewFiles(allFiles);
+    if (existsSync(join(root, 'voice'))) fail('Preview contains narration assets: voice/');
+    for (const name of allFiles.filter(file => file.endsWith('.css'))) {
+      const text = readFileSync(join(root, name), 'utf8');
+      for (const reference of referencesInCss(text)) {
+        const target = cleanReference(reference, name);
+        if (!target) continue;
+        requireFile(root, target, `CSS reference ${reference}`);
+        allowed.add(target);
+      }
+    }
+    const unapproved = allFiles.filter(name => !allowed.has(name)).sort();
+    if (unapproved.length) fail(`Unapproved or stale preview files: ${unapproved.join(', ')}`);
+    process.stdout.write(`Verified KeyCraft preview: ${allFiles.length} files, ${allowed.size} referenced assets.\n`);
+    return;
   }
 
   const manifestName = [...allowed].find(name => name === 'manifest.webmanifest');
@@ -113,6 +246,7 @@ function verify(directoryName) {
     allowed.add(target);
   }
 
+  const voice = inspectVoiceIndex(root, index, allFiles, allowed, requireVoice);
   const required = new Set(allowed);
   const stableWorker = readFileSync(requireFile(root, 'sw.js', 'stable service worker'), 'utf8');
   new Script(stableWorker, { filename: 'sw.js' });
@@ -136,6 +270,7 @@ function verify(directoryName) {
       fail(`Invalid or duplicate precache asset: ${reference}`);
     }
     if (/\.(?:[cm]?tsx?|map)$/i.test(target)) fail(`Raw source in release: ${target}`);
+    if (target.startsWith('voice/')) fail(`Voice clip must not be in the mandatory precache: ${target}`);
     const asset = readFileSync(requireFile(root, target, `service worker precache ${reference}`));
     if (createHash('sha256').update(asset).digest('hex') !== expected) fail(`Wrong release content: ${target}`);
     cached.add(target);
@@ -144,6 +279,7 @@ function verify(directoryName) {
   for (const target of required) {
     if (!cached.has(target)) fail(`Required asset is not available offline: ${target}`);
   }
+  verifyVoiceFiles(root, allFiles, allowed, cached, voice);
 
   for (const name of allFiles.filter(file => file.endsWith('.css'))) {
     const text = readFileSync(join(root, name), 'utf8');
@@ -152,6 +288,7 @@ function verify(directoryName) {
       if (!target) continue;
       requireFile(root, target, `CSS reference ${reference}`);
       if (!cached.has(target)) fail(`CSS asset is not available offline: ${target}`);
+      allowed.add(target);
     }
   }
 
@@ -161,6 +298,7 @@ function verify(directoryName) {
 }
 
 try {
+  ({ preview, requireVoice } = parseOptions(options));
   verify(directory);
 } catch (error) {
   process.stderr.write(`Release verification failed: ${error.message}\n`);

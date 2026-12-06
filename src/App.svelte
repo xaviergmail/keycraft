@@ -14,7 +14,6 @@
   import { registerOffline } from './offline.ts';
   import type { OfflineState } from './offline.ts';
   import { SAVE_KEY } from './progress-authority.ts';
-  import { voiceCatalog } from './prompts.ts';
   import { BADGES, QUESTS, levelFor } from './results.ts';
   import { admissionStatus, MASTERY } from './schedule.ts';
   import { exportProgress, exportSaveRecovery, openProgress, parseProgressBackup, type ProgressBackupPreview } from './storage.ts';
@@ -54,8 +53,16 @@
   let pathOpen = $state(false);
   let updateEpoch = 0;
   let autoUpdateArmed = true;
+  const previewMode = import.meta.env.MODE === 'pr-preview';
   const updateInteractions = ['pointerdown', 'keydown', 'click', 'change', 'wheel'] as const;
 
+  function formatVoiceBytes(bytes: number): string {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${Math.ceil(bytes / 1024)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+  const previewInfo = previewMode && document.querySelector('meta[name="keycraft-preview"]')?.getAttribute('content')
+    ?.match(/^([1-9]\d*) ([0-9a-f]{40}) ([0-9a-f]{40})$/);
   const game = new Game(progress, {
     changed: draw,
     save: local.save,
@@ -76,7 +83,7 @@
   const continuous = $derived(view.scope?.kind === 'guided' && view.scope.entry === 'continuous');
   const noteTargets = $derived(view.hint && view.prompt ? exampleKeys(view.prompt, view.stage) : undefined);
   const setupBlocked = $derived(
-    voiceStatus?.warming ? 'Wait for voice preparation to finish.'
+    voiceStatus?.downloading ? 'Wait for voice catalog download to finish.'
       : piano.held.size ? 'Release held notes to switch versions.'
       : midiSetupRequested && midi.connecting ? 'Wait for MIDI setup to finish.' : undefined,
   );
@@ -317,7 +324,7 @@
     document.addEventListener('visibilitychange', onVisibility);
     onVisibility();
     input.start();
-    if (import.meta.env.PROD) {
+    if (import.meta.env.PROD && !previewMode) {
       for (const type of updateInteractions) window.addEventListener(type, noteInteraction, { capture: true, passive: true });
       offline = registerOffline(state => { offlineStatus = state; }, getUpdateBoundary);
     }
@@ -332,7 +339,7 @@
       window.removeEventListener('pagehide', onPageHide);
       commits?.close();
       void local.dispose();
-      if (import.meta.env.PROD) {
+      if (import.meta.env.PROD && !previewMode) {
         for (const type of updateInteractions) window.removeEventListener(type, noteInteraction, true);
       }
       offline?.dispose();
@@ -377,6 +384,13 @@
   <Piano {label} keys={piano} targets={exampleKeys(example.prompt, example.stage)} play={playVirtual} />
   <p role="status" class="feedback">{example.message}</p>
 {/snippet}
+
+{#if previewInfo}
+  <aside class="preview-banner" role="status" aria-label="Preview warning">
+    <strong>Preview</strong> · PR {previewInfo[1]} · head {previewInfo[2]} · merge {previewInfo[3]}.
+    This preview shares browser data with production. Use a separate browser profile.
+  </aside>
+{/if}
 
 <header class="masthead">
   <div class="brand">
@@ -588,17 +602,23 @@
       {#if voiceStatus && (voiceStatus.browserAvailable || voiceStatus.neuralAvailable)}
         <div class="controls">
           <button type="button" aria-pressed={voiceStatus.enabled} onclick={toggleVoice}>{voiceStatus.enabled ? 'Mute spoken prompts' : 'Enable spoken prompts'}</button>
-          {#if voiceStatus.browserAvailable && voiceStatus.neuralAvailable}
+          {#if voiceStatus.neuralAvailable}
             <label>Voice engine<select value={voiceStatus.engine} onchange={event => voice?.setEngine(event.currentTarget.value as VoiceState['engine'])}>
-              <option value="neural">Kokoro with browser fallback</option><option value="browser">Browser voice</option>
+              <option value="neural">Recorded voice</option><option value="browser">Browser voice</option>
             </select></label>
           {/if}
-          {#if voiceStatus.enabled && voiceStatus.engine === 'neural' && voiceStatus.neuralAvailable}
-            <button type="button" onclick={() => voice?.warm(voiceCatalog())} disabled={Boolean(voiceStatus.warming)}>Prepare voice catalog (~90 MB model)</button>
+          {#if voiceStatus.enabled && voiceStatus.engine === 'neural' && voiceStatus.neuralAvailable && voiceStatus.catalog}
+            <button type="button" onclick={() => voice?.downloadCatalog()} disabled={voiceStatus.downloading}>
+              Download voice catalog ({formatVoiceBytes(voiceStatus.catalog.totalBytes)})
+            </button>
           {/if}
         </div>
-        {#if voiceStatus.warming}
-          <p><progress value={voiceStatus.warming.done} max={voiceStatus.warming.total} aria-label="Prepared voice clips"></progress> {voiceStatus.warming.done}/{voiceStatus.warming.total} clips</p>
+        {#if voiceStatus.catalog}
+          <p class="muted">Recorded voice: {formatVoiceBytes(voiceStatus.catalog.totalBytes)} total · {voiceStatus.catalog.attribution}</p>
+          {#if voiceStatus.downloading}
+            <progress value={voiceStatus.catalog.saved} max={voiceStatus.catalog.total} aria-label="Downloaded voice clips"></progress>
+          {/if}
+          <p class="muted" role="status">Saved {voiceStatus.catalog.saved}/{voiceStatus.catalog.total} clips · {formatVoiceBytes(voiceStatus.catalog.bytesSaved)} downloaded</p>
         {/if}
         <p class="signal" role="status">{voiceStatus.message}</p>
       {:else}

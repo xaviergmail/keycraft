@@ -1,0 +1,154 @@
+# Copy this file to xaviergmail/keycraft-previews/.github/workflows/pages.yml.
+# The source publisher writes only site/ and pushes fast-forward commits to main.
+name: Deploy preview snapshot
+
+on:
+  push:
+    branches: [main]
+    paths: ['site/**']
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: preview-pages
+  cancel-in-progress: false
+
+jobs:
+  guard:
+    if: github.ref == 'refs/heads/main'
+    name: Accept current main snapshot
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      publish: ${{ steps.guard.outputs.publish }}
+    steps:
+      - name: Check out the requested main revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: true
+          fetch-depth: 1
+
+      - name: Reject stale or non-main reruns
+        id: guard
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          if [[ "$REF" != refs/heads/main ]]; then
+            echo 'publish=false' >> "$GITHUB_OUTPUT"
+            echo 'Ignoring a workflow dispatch that is not on main.'
+            exit 0
+          fi
+          git fetch --no-tags --depth=1 origin main
+          requested=$(git rev-parse HEAD)
+          current=$(git rev-parse origin/main)
+          if [[ "$requested" != "$current" ]]; then
+            echo 'publish=false' >> "$GITHUB_OUTPUT"
+            echo "Ignoring stale revision $requested; current main is $current."
+            exit 0
+          fi
+          echo 'publish=true' >> "$GITHUB_OUTPUT"
+
+      - name: Validate trusted snapshot closure
+        if: steps.guard.outputs.publish == 'true'
+        shell: python
+        run: |
+          import json
+          import os
+          import stat
+          from pathlib import Path
+
+          root = Path('site')
+          manifest = root / 'preview-snapshot.json'
+          if not root.is_dir() or manifest.is_symlink() or not manifest.is_file():
+              raise SystemExit('site/preview-snapshot.json is missing')
+          file_count = 0
+          total_bytes = 0
+          for path in root.rglob('*'):
+              if path.is_symlink():
+                  raise SystemExit(f'symlink in Pages tree: {path}')
+              if path.is_file() and not stat.S_ISREG(path.stat().st_mode):
+                  raise SystemExit(f'non-regular Pages entry: {path}')
+              if path.is_file():
+                  file_count += 1
+                  size = path.stat().st_size
+                  if size > 25 * 1024 * 1024:
+                      raise SystemExit(f'file exceeds the Pages per-file limit: {path}')
+                  total_bytes += size
+          if file_count > 100_000 or total_bytes > 200 * 1024 * 1024:
+              raise SystemExit('Pages snapshot exceeds its file or byte budget')
+          try:
+              value = json.loads(manifest.read_text(encoding='utf-8'))
+          except (OSError, ValueError) as error:
+              raise SystemExit(f'invalid preview snapshot: {error}')
+          if value.get('schema') != 1 or not isinstance(value.get('snapshot'), str):
+              raise SystemExit('preview snapshot has an invalid schema')
+          previews = value.get('previews')
+          if not isinstance(previews, list):
+              raise SystemExit('preview snapshot previews must be a list')
+          seen = set()
+          for preview in previews:
+              if not isinstance(preview, dict) or not isinstance(preview.get('pr'), int):
+                  raise SystemExit('preview snapshot contains an invalid preview')
+              number = preview['pr']
+              if number <= 0 or number in seen or preview.get('path') != f'pr/{number}/':
+                  raise SystemExit('preview snapshot contains a duplicate or unsafe path')
+              seen.add(number)
+              path = root / 'pr' / str(number)
+              if not path.is_dir() or path.is_symlink():
+                  raise SystemExit(f'missing preview directory: {path}')
+
+  build:
+    name: Package Pages artifact
+    needs: guard
+    if: needs.guard.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: read
+    steps:
+      - name: Check out the exact accepted revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Configure Pages
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+      - name: Upload verified site
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: site
+
+  deploy:
+    name: Deploy preview Pages
+    needs: build
+    if: needs.build.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Recheck current main before deployment
+        shell: bash
+        env:
+          EXPECTED: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          current="$(git ls-remote 'https://github.com/xaviergmail/keycraft-previews.git' refs/heads/main | awk '{print $1}')"
+          if [[ -z "$current" || "$current" != "$EXPECTED" ]]; then
+            echo "Refusing stale deployment for $EXPECTED; current main is ${current:-unknown}." >&2
+            exit 1
+          fi
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
