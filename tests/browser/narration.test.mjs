@@ -15,6 +15,9 @@ const replay = page => page.getByRole('button', { name: 'Replay prompt', exact: 
 const download = page => page.getByRole('button', { name: /^Download voice catalog/ });
 const endDrill = page => page.getByRole('button', { name: 'End drill', exact: true });
 const loadedRelease = page => page.locator('meta[name="keycraft-release"]').getAttribute('content');
+const fallbackStatus = page => page.locator('section[aria-labelledby="voice-title"] .signal').filter({
+  hasText: /Recorded voice unavailable|Browser voice could not|Select Replay prompt/,
+});
 
 const successorOpus = Buffer.from(
   'T2dnUwACAAAAAAAAAAAw6xU9AAAAAFMZc8gBE09wdXNIZWFkAQE4AYC7AAAAAABPZ2dTAAAAAAAAAAAAADDrFT0BAAAANGd/AQE/T3B1c1RhZ3MNAAAATGF2ZjU4Ljc2LjEwMAEAAAAeAAAAZW5jb2Rlcj1MYXZjNTguMTM0LjEwMCBsaWJvcHVzT2dnUwAEeAwAAAAAAAAw6xU9AgAAAO0LIsYEFhgZGXgL5ME27MWNjElGmXnIWCSg1F185gB4B8lyJ+FE6lXx8MDV3o2VOLQB7bnsbAB4B8l5yMlXwKISI/rvZ/Nr7bOn8e25/f2AeAfJecjJV8CiEiP672fza+2zp/Htuf3sAA==',
@@ -167,9 +170,7 @@ test('packaged recordings play at both deploy paths without becoming required of
     const missing = page.waitForResponse(response => response.url().endsWith('.opus') && response.status() === 404);
     await startFixed(page, 'notes');
     await missing;
-    await page.locator('section[aria-labelledby="voice-title"] .signal').filter({
-      hasText: /Recorded voice unavailable|Browser voice could not|Select Replay prompt/,
-    }).waitFor();
+    await fallbackStatus(page).waitFor();
     await page.getByRole('group', { name: 'On-screen piano', exact: true }).locator('button[data-note="60"]').click();
     await page.locator('.feedback').filter({ hasText: /Clean|Assisted clear|Recovered/ }).waitFor();
     assert.equal(await page.getByText(/^Saved 0\/\d+ clips/).count(), 1);
@@ -256,6 +257,7 @@ test('packaged recordings play at both deploy paths without becoming required of
       response.url() === site.url + opusName(fixtureOpus) && response.status() === 404);
     await startFixed(page, 'notes', 'D');
     await removed;
+    await fallbackStatus(page).waitFor();
     assert.equal(await loadedRelease(page), a.id);
     await page.getByRole('group', { name: 'On-screen piano', exact: true }).locator('button[data-note="62"]').click();
     await page.locator('.feedback').filter({ hasText: /Clean|Assisted clear|Recovered/ }).waitFor();

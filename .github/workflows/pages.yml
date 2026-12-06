@@ -30,6 +30,7 @@ jobs:
 
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     needs: checks
     environment: narration-release
     permissions:
@@ -73,6 +74,7 @@ jobs:
           done
 
       - name: Render narration and build site
+        timeout-minutes: 10
         env:
           KEYCRAFT_LESSAC_CLEARANCE: ${{ secrets.KEYCRAFT_LESSAC_CLEARANCE }}
           KEYCRAFT_VOICE_DIR: .build/voice
