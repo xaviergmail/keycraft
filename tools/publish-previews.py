@@ -506,7 +506,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 class GitHubClient:
     """Small REST client with strict pagination and no GitHub SDK dependency."""
 
-    def __init__(self, token: str | None, *, api_url: str | None = None, timeout: float = 30.0):
+    def __init__(self, token: str, *, api_url: str | None = None, timeout: float = 30.0):
         self.token = token
         self.api_url = (api_url or os.environ.get("GITHUB_API_URL", "https://api.github.com")).rstrip("/")
         self.timeout = timeout
@@ -532,9 +532,8 @@ class GitHubClient:
             "Accept": accept,
             "User-Agent": "keycraft-preview-publisher",
             "X-GitHub-Api-Version": "2022-11-28",
+            "Authorization": f"Bearer {self.token}",
         }
-        if self.token:
-            headers["Authorization"] = f"Bearer {self.token}"
         payload = None
         if body is not None:
             payload = json.dumps(body, separators=(",", ":")).encode("utf-8")
@@ -972,8 +971,18 @@ def parse_manifest(path: str | os.PathLike[str]) -> dict[int, PreviewRecord]:
         value = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
         raise PublisherError(f"destination preview snapshot is invalid: {error}") from error
+    records = _snapshot_records(value)
+    site_root = manifest_path.parent
+    for record in records.values():
+        preview_path = site_root / PurePosixPath(record.path.rstrip("/"))
+        if preview_path.is_symlink() or not preview_path.is_dir():
+            raise PublisherError(f"destination preview path is missing: {record.path}")
+    return records
+
+
+def _snapshot_records(value: Any) -> dict[int, PreviewRecord]:
     if not isinstance(value, dict) or value.get("schema") != 1 or not isinstance(value.get("previews"), list):
-        raise PublisherError("destination preview snapshot has an invalid schema")
+        raise PublisherError("preview snapshot has an invalid schema")
     records: dict[int, PreviewRecord] = {}
     for row in value["previews"]:
         record = PreviewRecord.from_value(row)
@@ -983,11 +992,6 @@ def parse_manifest(path: str | os.PathLike[str]) -> dict[int, PreviewRecord]:
     expected = snapshot_digest(records)
     if value.get("snapshot") != expected:
         raise PublisherError("destination preview snapshot digest is incorrect")
-    site_root = manifest_path.parent
-    for record in records.values():
-        preview_path = site_root / PurePosixPath(record.path.rstrip("/"))
-        if preview_path.is_symlink() or not preview_path.is_dir():
-            raise PublisherError(f"destination preview path is missing: {record.path}")
     return records
 
 
@@ -1160,27 +1164,25 @@ def _manifest_from_bytes(content: bytes) -> dict[str, Any]:
         value = json.loads(content.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as error:
         raise PublisherError(f"live preview manifest is invalid: {error}") from error
-    if not isinstance(value, dict) or value.get("schema") != 1 or not isinstance(value.get("snapshot"), str):
-        raise PublisherError("live preview manifest has an invalid schema")
+    _snapshot_records(value)
     return value
 
 
-def fetch_live_manifest(*, url: str = DESTINATION_PAGES_URL, timeout: float = 15.0) -> dict[str, Any]:
-    base = urllib.parse.urlparse(url)
-    if base.scheme != "https" or base.netloc != "xaviergmail.github.io":
-        raise PublisherError("live preview URL is outside the approved Pages host")
-    target = urllib.parse.urljoin(url.rstrip("/") + "/", MANIFEST_NAME)
+def fetch_live_manifest(*, timeout: float = 15.0) -> dict[str, Any]:
+    target = f"{DESTINATION_PAGES_URL}{MANIFEST_NAME}?check={time.time_ns()}"
     request = urllib.request.Request(target, headers={"Accept": "application/json", "User-Agent": "keycraft-preview-publisher"})
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            final = urllib.parse.urlparse(response.geturl())
-            if final.scheme != "https" or final.netloc != base.netloc:
-                raise PublisherError("live preview manifest redirected outside the approved host")
-            return _manifest_from_bytes(response.read())
+            if response.geturl() != target:
+                raise PublisherError("live preview manifest redirected outside its expected URL")
+            content = response.read(MAX_FILE_BYTES + 1)
+            if len(content) > MAX_FILE_BYTES:
+                raise PublisherError("live preview manifest exceeds its file budget")
+            return _manifest_from_bytes(content)
     except urllib.error.HTTPError as error:
         raise PublisherError(f"live preview manifest returned HTTP {error.code}") from error
-    except urllib.error.URLError as error:
-        raise PublisherError(f"live preview manifest request failed: {error.reason}") from error
+    except OSError as error:
+        raise PublisherError(f"live preview manifest request failed: {error}") from error
 
 
 def fetch_live_preview_stamp(number: int, record: Mapping[str, Any], *, timeout: float = 15.0) -> bool:
@@ -1188,15 +1190,14 @@ def fetch_live_preview_stamp(number: int, record: Mapping[str, Any], *, timeout:
     merge = record.get("merge")
     if not isinstance(head, str) or not SHA_RE.fullmatch(head) or not isinstance(merge, str) or not SHA_RE.fullmatch(merge):
         return False
-    target = urllib.parse.urljoin(DESTINATION_PAGES_URL, f"pr/{number}/")
+    target = f"{DESTINATION_PAGES_URL}pr/{number}/?check={time.time_ns()}"
     request = urllib.request.Request(target, headers={"Accept": "text/html", "User-Agent": "keycraft-preview-publisher"})
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            final = urllib.parse.urlparse(response.geturl())
-            if final.scheme != "https" or final.netloc != "xaviergmail.github.io":
+            if response.geturl() != target:
                 return False
             content = response.read(4 * 1024 * 1024 + 1)
-    except (urllib.error.HTTPError, urllib.error.URLError):
+    except OSError:
         return False
     if len(content) > 4 * 1024 * 1024:
         return False
@@ -1209,80 +1210,28 @@ def fetch_live_preview_stamp(number: int, record: Mapping[str, Any], *, timeout:
             return True
     return False
 
-def _destination_runs(api: GitHubClient, commit: str) -> list[dict[str, Any]]:
-    rows = api.get_json(
-        f"/repos/{DESTINATION_REPOSITORY}/actions/workflows/pages.yml/runs",
-        params={"branch": DESTINATION_BRANCH, "head_sha": commit, "per_page": 100},
-    )
-    if not isinstance(rows, dict) or not isinstance(rows.get("workflow_runs"), list):
-        raise PublisherError("destination workflow API returned no run list")
-    return [row for row in rows["workflow_runs"] if isinstance(row, dict) and row.get("head_sha") == commit]
-
-
-def _successful_deployment(api: GitHubClient, commit: str) -> bool:
-    response = api.get_json(
-        f"/repos/{DESTINATION_REPOSITORY}/deployments",
-        params={"sha": commit, "environment": "github-pages", "per_page": 100},
-    )
-    if not isinstance(response, list):
-        raise PublisherError("destination deployments API returned no list")
-    for deployment in response:
-        if not isinstance(deployment, dict) or deployment.get("sha") != commit:
-            continue
-        deployment_id = deployment.get("id")
-        if not isinstance(deployment_id, int):
-            continue
-        statuses = api.get_json(f"/repos/{DESTINATION_REPOSITORY}/deployments/{deployment_id}/statuses")
-        if not isinstance(statuses, list):
-            continue
-        for status in statuses:
-            if isinstance(status, dict) and status.get("state") == "success":
-                environment_url = status.get("environment_url") or deployment.get("environment_url")
-                if environment_url and urllib.parse.urlparse(environment_url).netloc == "xaviergmail.github.io":
-                    return True
-    return False
-
 
 def wait_for_destination_deployment(
-    api: GitHubClient,
-    commit: str,
     expected_snapshot: str,
     *,
     timeout_seconds: int = 300,
     poll_seconds: float = 10.0,
 ) -> DeploymentResult:
+    """Verify what Pages serves, independently of the sibling's REST quota."""
     deadline = time.monotonic() + timeout_seconds
-    while time.monotonic() < deadline:
-        runs = _destination_runs(api, commit)
-        if runs:
-            run = max(runs, key=lambda row: row.get("run_number", 0))
-            status = run.get("status")
-            if status == "completed":
-                if run.get("conclusion") != "success":
-                    try:
-                        live = fetch_live_manifest()
-                    except PublisherError:
-                        live = None
-                    return DeploymentResult(False, live, "destination Pages workflow failed")
-                if _successful_deployment(api, commit):
-                    try:
-                        live = fetch_live_manifest()
-                    except PublisherError:
-                        live = None
-                    if live is not None and live.get("snapshot") == expected_snapshot:
-                        return DeploymentResult(True, live, "destination Pages deployment is live")
-                else:
-                    try:
-                        live = fetch_live_manifest()
-                    except PublisherError:
-                        live = None
-                    return DeploymentResult(False, live, "destination workflow completed without a successful deployment")
-        time.sleep(poll_seconds)
-    try:
-        live = fetch_live_manifest()
-    except PublisherError:
-        live = None
-    return DeploymentResult(False, live, "timed out waiting for destination Pages deployment")
+    live = None
+    while True:
+        try:
+            live = fetch_live_manifest()
+            if live["snapshot"] == expected_snapshot:
+                return DeploymentResult(True, live, "destination Pages deployment is live")
+            reason = "destination serves another snapshot"
+        except PublisherError as error:
+            reason = str(error)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return DeploymentResult(False, live, reason)
+        time.sleep(min(poll_seconds, remaining))
 
 
 def build_comment(
@@ -1389,7 +1338,6 @@ def authorize() -> int:
 
 def reconcile() -> int:
     source_api = main_source_client()
-    destination_api = GitHubClient(None)
     event = _read_event(os.environ.get("GITHUB_EVENT_PATH"))
     destination = checked_destination(os.environ.get("KEYCRAFT_PREVIEW_DESTINATION", ""))
     inventory = fetch_open_inventory(source_api)
@@ -1433,18 +1381,7 @@ def reconcile() -> int:
             destination,
             message=f"Reconcile KeyCraft PR previews ({expected_snapshot[:12]})",
         )
-        if snapshot_changed:
-            deployment = wait_for_destination_deployment(destination_api, current_commit, expected_snapshot)
-        else:
-            try:
-                live_manifest = fetch_live_manifest()
-                deployment = DeploymentResult(
-                    live_manifest.get("snapshot") == expected_snapshot,
-                    live_manifest,
-                    "destination was unchanged" if live_manifest.get("snapshot") == expected_snapshot else "destination serves another snapshot",
-                )
-            except PublisherError as error:
-                deployment = DeploymentResult(False, None, str(error))
+        deployment = wait_for_destination_deployment(expected_snapshot, timeout_seconds=300 if snapshot_changed else 0)
         live_manifest = deployment.live_manifest
         live_snapshot = live_manifest.get("snapshot") if isinstance(live_manifest, dict) else None
         live_rows = live_manifest.get("previews", []) if isinstance(live_manifest, dict) else []
