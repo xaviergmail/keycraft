@@ -9,7 +9,7 @@
 
 - [x] 2.1 Bind the generated index to the PWA release in `tools/pwa.mjs` and copy indexed media outside the precached bundle. In `tests/release.test.ts` verify that changing the index changes release identity while no Opus clip enters the worker precache.
 - [x] 2.2 Extend `tools/verify-site.mjs` to require and verify the full index/media closure for Pages. Cover rejection of missing, duplicate, mismatched, escaped, and stale entries and keep a local, no-catalog build verifiable.
-- [ ] 2.3 Wire generation and required catalog verification into the existing checked `main` Pages build; do not change PR permissions or the deployment gate. Run `actionlint`, verify failure cannot reach upload, and update the README with the production and local build paths. After clearance, verify one complete clean build and record its actual render time and bytes.
+- [x] 2.3 Wire generation and required catalog verification into the existing checked `main` Pages build; do not change PR permissions or the deployment gate. Run `actionlint`, verify failure cannot reach upload, and update the README with the production and local build paths. After clearance, verify one complete clean build and record its actual render time and bytes.
 
 ## 3. Browser delivery and preferences
 
@@ -28,3 +28,4 @@
 - Local renderer smoke: four pinned Lessac clips, 15,963 encoded bytes in 3.782 seconds. `ffprobe` identified Opus; Chromium and WebKit decoded and replayed the four private samples. Playback was instrumented, not a listening sign-off. No rendered speech was uploaded.
 - `npm run check`, focused voice/release tests, `actionlint`, and Chromium packaged-app tests passed. Successive releases kept the old app through a progression stage and bulk download without losing progress, reused compatible recordings, fell back for an actual retired clip URL, and fetched fresh audio for an incompatible rendering.
 - The maintainer's [clearance in #10](https://github.com/xaviergmail/keycraft/issues/10#issuecomment-7465809731) is recorded with the pinned model digest and attribution in the `main`-only `narration-release` environment. `render-voice.py --check-clearance` accepted that record. No change in authorized use or model redistribution.
+- Authorized full rehearsal: 1,332 clips, 7,288,357 Opus bytes, 240.274 seconds local render. The clean Vite output passed `tools/verify-site.mjs --require-voice`; neither clips nor the model were uploaded from the rehearsal.
