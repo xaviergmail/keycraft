@@ -1,0 +1,97 @@
+name: Build KeyCraft preview
+run-name: 'KeyCraft preview #${{ inputs.pr || github.event.workflow_run.pull_requests[0].number }}'
+
+on:
+  workflow_run:
+    workflows: [Check pull requests]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Eligible internal pull request number
+        type: number
+        required: true
+
+permissions: {}
+
+jobs:
+  authorize:
+    if: >-
+      github.repository == 'xaviergmail/keycraft' && github.ref == 'refs/heads/main' &&
+      vars.KEYCRAFT_PREVIEWS_ENABLED == 'true' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.event == 'pull_request' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        github.event.workflow_run.pull_requests[0].base.ref == 'main'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      pr: ${{ steps.authorize.outputs.pr }}
+      head: ${{ steps.authorize.outputs.head }}
+      merge: ${{ steps.authorize.outputs.merge }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - name: Resolve the eligible PR and merge revision
+        id: authorize
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 tools/publish-previews.py authorize
+
+  build:
+    if: needs.authorize.outputs.merge != ''
+    needs: authorize
+    # The publisher verifies this job name from GitHub, independently of artifact metadata.
+    name: Build preview ${{ needs.authorize.outputs.pr }} ${{ needs.authorize.outputs.head }} ${{ needs.authorize.outputs.merge }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      KEYCRAFT_PREVIEW_PR: ${{ needs.authorize.outputs.pr }}
+      KEYCRAFT_PREVIEW_HEAD: ${{ needs.authorize.outputs.head }}
+      KEYCRAFT_PREVIEW_MERGE: ${{ needs.authorize.outputs.merge }}
+    steps:
+      # No deployment environment, persisted credentials, or shared Actions cache in this job.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.authorize.outputs.merge }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - name: Check and build the exact approved revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$KEYCRAFT_PREVIEW_MERGE"
+          npm ci
+          npm run check
+          npm test
+          npm run build -- --mode pr-preview
+          node tools/verify-site.mjs dist --preview "$KEYCRAFT_PREVIEW_PR" "$KEYCRAFT_PREVIEW_HEAD" "$KEYCRAFT_PREVIEW_MERGE"
+      - name: Assemble static preview artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/keycraft-preview"
+          mkdir -p "$stage/site"
+          cp -a dist/. "$stage/site/"
+          node --input-type=module <<'JS' > "$stage/metadata.json"
+          const { KEYCRAFT_PREVIEW_PR, KEYCRAFT_PREVIEW_HEAD, KEYCRAFT_PREVIEW_MERGE, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT } = process.env;
+          process.stdout.write(JSON.stringify({
+            pr: Number(KEYCRAFT_PREVIEW_PR), head: KEYCRAFT_PREVIEW_HEAD, merge: KEYCRAFT_PREVIEW_MERGE,
+            run: Number(GITHUB_RUN_ID), attempt: Number(GITHUB_RUN_ATTEMPT),
+          }));
+          JS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: keycraft-preview-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/keycraft-preview
+          if-no-files-found: error
+          retention-days: 7

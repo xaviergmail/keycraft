@@ -1,0 +1,71 @@
+name: Publish isolated PR previews
+
+on:
+  workflow_run:
+    workflows: [Build KeyCraft preview]
+    types: [completed]
+    branches: [main]
+  pull_request_target:
+    branches: [main]
+    types: [closed]
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: preview-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: >-
+      github.repository == 'xaviergmail/keycraft' && github.ref == 'refs/heads/main' &&
+      vars.KEYCRAFT_PREVIEWS_ENABLED == 'true' &&
+      (github.event_name != 'pull_request_target' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
+    name: Reconcile preview snapshot
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: preview-publish
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+      pull-requests: read
+    steps:
+      - name: Require the sibling deploy key
+        env:
+          DEPLOY_KEY: ${{ secrets.KEYCRAFT_PREVIEW_DEPLOY_KEY }}
+        run: test -n "$DEPLOY_KEY" || { echo 'Missing KEYCRAFT_PREVIEW_DEPLOY_KEY.' >&2; exit 1; }
+
+      # This workflow always executes the trusted default-branch publisher. It never checks out
+      # a PR ref and never installs or executes anything from a downloaded preview artifact.
+      - name: Check out trusted publisher
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Set up trusted Node 24 verifier
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+
+      - name: Check out the sibling Pages repository with its SSH deploy key
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: xaviergmail/keycraft-previews
+          ref: refs/heads/main
+          path: preview-destination
+          ssh-key: ${{ secrets.KEYCRAFT_PREVIEW_DEPLOY_KEY }}
+          persist-credentials: true
+          fetch-depth: 1
+
+      - name: Reconcile and publish verified snapshot
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          KEYCRAFT_PREVIEW_DESTINATION: ${{ github.workspace }}/preview-destination
+        run: python3 tools/publish-previews.py
