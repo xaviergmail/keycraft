@@ -104,3 +104,5 @@ If the reload has to wait, look for **Reload to update** beside the practice rou
 If the browser still loads the previous shell after a switch, that tab can retry the same verified release with **Reload to update**. A background MIDI permission request does not block a switch; a connection you started from **Connect MIDI** can defer it while the request is pending.
 
 Older releases need one manual switch: while at **Ready to play**, use **Offline practice → Reload to update**. Alternatively, close all old KeyCraft tabs and installed windows after the new release is ready, then reopen. A normal refresh can still serve the old release; don't clear site data.
+
+<!-- Disposable preview revision fixture for KeyCraft #9; do not merge. -->
