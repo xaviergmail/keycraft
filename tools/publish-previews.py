@@ -1396,6 +1396,7 @@ def reconcile() -> int:
         open_heads = {pr.number: pr.head_sha for pr in inventory}
         open_merges = {pr.number: pr.merge_sha for pr in inventory}
         comment_numbers = set(result.records) | result.retired | served_by_number.keys()
+        failed_comments: list[int] = []
         for number in sorted(comment_numbers):
             record = result.records.get(number)
             body = build_comment(
@@ -1412,12 +1413,13 @@ def reconcile() -> int:
             try:
                 update_pr_comment(source_api, number, body)
             except PublisherError as error:
-                # A comment cannot make a verified deployment unsafe.  Surface the failure
-                # while retaining the Pages result and allowing a later reconciliation retry.
-                print(f"warning: could not update PR #{number} preview comment: {error}", file=sys.stderr)
+                failed_comments.append(number)
+                print(f"Could not update PR #{number} preview comment: {error}", file=sys.stderr)
         if not deployment.deployed:
             raise PublisherError(f"preview snapshot {current_commit} is not live: {deployment.reason}")
         print(f"Preview snapshot {expected_snapshot} is live ({len(result.records)} paths); destination commit {current_commit}.")
+        if failed_comments:
+            raise PublisherError(f"failed to update preview comments for PRs {', '.join(map(str, failed_comments))}")
     return 0
 
 
