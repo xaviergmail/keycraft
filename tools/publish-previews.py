@@ -626,7 +626,7 @@ class GitHubClient:
             raise PublisherError(f"GitHub path is not absolute: {path}")
         url = self.api_url + path
         headers = {
-            "Accept": "application/zip",
+            "Accept": "application/vnd.github+json",
             "Authorization": f"Bearer {self.token}",
             "User-Agent": "keycraft-preview-publisher",
             "X-GitHub-Api-Version": "2022-11-28",
