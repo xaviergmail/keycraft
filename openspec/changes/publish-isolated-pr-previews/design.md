@@ -28,7 +28,7 @@ Add an explicit Vite preview build mode that keeps `base: './'`, labels the page
 
 ### Separate publishing credentials from PR artifacts
 
-A trusted `main` workflow reconciles on completion of `build-previews.yml` and after a PR to `main` closes or merges. The close trigger is metadata-only `pull_request_target`. Check out `refs/heads/main` explicitly, not a ref from event data. Provide a manual reconcile and a daily sweep for missed events or retargeted PRs.
+A trusted `main` workflow reconciles on completion of `build-previews.yml` and after an internal PR to `main` closes or merges. The close trigger is metadata-only `pull_request_target`. On the public source repository, allow it through an Actions event policy scoped to `.github/workflows/publish-previews.yml`, not a repository-wide exception. Check out `refs/heads/main` explicitly, not a ref from event data. Provide a manual reconcile and a daily sweep for missed events or retargeted PRs.
 
 Query GitHub for currently eligible PRs and their default-branch preview runs. Verify the repository, workflow ID, `main` ref, event, run and attempt, and the successful job stamped with the approved head and merge. Match the artifact metadata to that job and recheck the current merge and contributor eligibility before replacing the site. Constrain extracted size and file count, reject links, path escapes, duplicate entries and unexpected files, and verify the static closure with the standalone `main` verifier. Do not install dependencies from PR output or execute artifact scripts.
 

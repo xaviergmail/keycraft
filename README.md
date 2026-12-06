@@ -70,10 +70,11 @@ npm run preview
 
 1. Use GitHub Actions Pages in `xaviergmail/keycraft-previews`. Install [`tools/preview-host.yml`](tools/preview-host.yml) there as `.github/workflows/pages.yml`. Restrict the destination `github-pages` environment to `main`.
 2. Generate a dedicated Ed25519 SSH deploy key. Install its public half with **Allow write access** in the sibling repository's **Settings → Deploy keys**, not in the source repository. Store the private half as `KEYCRAFT_PREVIEW_DEPLOY_KEY` in the source's `main`-restricted `preview-publish` environment. No GitHub App or cross-repository API token is needed.
-3. Once both trusted workflow files are on `main` and the sibling key scope is verified, set source repository variable `KEYCRAFT_PREVIEWS_ENABLED` to `true`. For an existing eligible PR, run `gh workflow run build-previews.yml --ref main -f pr=11` (replace `11` with its number).
-4. A **Live** comment names the checked head and merge revisions verified on Pages. **Stale** means the link, if present, serves the last good revision. **Retired** means the verified Pages snapshot removed the URL. Retry the sibling deployment on its current `main` and then rerun the source publisher (use the close-event run for a failed retirement). This does not deploy the official site.
+3. In the source repository's Actions policies, target only `.github/workflows/publish-previews.yml` and allow `workflow_run`, `pull_request_target`, `schedule`, and `workflow_dispatch`. Public repositories block `pull_request_target` by default. This exception lets the trusted publisher handle PR close events as metadata; it never checks out PR code.
+4. Once both trusted workflow files are on `main`, the event policy is active, and the sibling key scope is verified, set source repository variable `KEYCRAFT_PREVIEWS_ENABLED` to `true`. For an existing eligible PR, run `gh workflow run build-previews.yml --ref main -f pr=11` (replace `11` with its number).
+5. A **Live** comment names the checked head and merge revisions verified on Pages. **Stale** means the link, if present, serves the last good revision. **Retired** means the verified Pages snapshot removed the URL. Retry the sibling deployment on its current `main` and then rerun the source publisher (use the close-event run for a failed retirement). This does not deploy the official site.
 
-To stop publishing, unset `KEYCRAFT_PREVIEWS_ENABLED`, revoke the sibling deploy key, and remove the source environment secret. To remove existing previews, disable Pages on the sibling repository.
+To stop publishing, unset `KEYCRAFT_PREVIEWS_ENABLED`, revoke the sibling deploy key, and remove the source environment secret and publisher event policy. To remove existing previews, disable Pages on the sibling repository.
 
 ## Practice
 
