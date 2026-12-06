@@ -16,7 +16,9 @@ import tempfile
 import unittest
 import warnings
 import zipfile
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from threading import Thread
 from unittest.mock import patch
 
 
@@ -97,10 +99,17 @@ class ArtifactDownloadTests(unittest.TestCase):
     def test_github_api_accepts_the_rest_media_type_before_the_zip_redirect(self) -> None:
         signed_url = "https://storage.example.test/preview.zip?signature=temporary"
 
-        def github_response(request, *, timeout):
-            if request.get_header("Accept") != "application/vnd.github+json":
-                raise publisher.urllib.error.HTTPError(request.full_url, 415, "Unsupported media type", {}, None)
-            raise publisher.urllib.error.HTTPError(request.full_url, 302, "Found", {"Location": signed_url}, None)
+        class ActionsApi(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.headers.get("Accept") != "application/vnd.github+json":
+                    self.send_error(415)
+                    return
+                self.send_response(302)
+                self.send_header("Location", signed_url)
+                self.end_headers()
+
+            def log_message(self, format, *args):
+                pass
 
         def storage_response(request, *, timeout):
             self.assertEqual(request.full_url, signed_url)
@@ -109,13 +118,16 @@ class ArtifactDownloadTests(unittest.TestCase):
             response.headers = {"Content-Length": "19"}
             return response
 
-        with (
-            patch.object(publisher.urllib.request, "build_opener") as opener,
-            patch.object(publisher.urllib.request, "urlopen", side_effect=storage_response),
-        ):
-            opener.return_value.open.side_effect = github_response
-            api = publisher.GitHubClient("source-workflow-token")
-            self.assertEqual(api.get_bytes("/repos/xaviergmail/keycraft/actions/artifacts/7/zip"), b"the preview archive")
+        with HTTPServer(("127.0.0.1", 0), ActionsApi) as server:
+            server.timeout = 2
+            worker = Thread(target=server.handle_request)
+            worker.start()
+            try:
+                with patch.object(publisher.urllib.request, "urlopen", side_effect=storage_response):
+                    api = publisher.GitHubClient("source-workflow-token", api_url=f"http://127.0.0.1:{server.server_port}", timeout=2)
+                    self.assertEqual(api.get_bytes("/repos/xaviergmail/keycraft/actions/artifacts/7/zip"), b"the preview archive")
+            finally:
+                worker.join()
 
 
 class WorkflowEvidenceTests(unittest.TestCase):

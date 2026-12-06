@@ -4,7 +4,7 @@
 
 - [x] 1.1 Add an explicit online-only preview build in Vite and the app shell. Keep relative assets, show PR and head revision, add `noindex`, and disable worker registration, offline status, and the install manifest. In the focused release/browser tests, serve the build below a realistic `pr/<number>/` path, play a drill, and confirm an ordinary production build still installs and goes offline.
 - [x] 1.2 Extend `tools/verify-site.mjs` with a preview asset profile without relaxing its default production contract. Cover invalid or missing relative assets, out-of-scope paths, stray install files, narration catalogs, model files, and raw sources in `tests/release.test.ts`. Document the local preview build and verify its output with the preview profile.
-- [ ] 1.3 Keep `checks.yml` read-only and non-publishing. Add a `main`-owned preview build that verifies current write access and same-repository PR identity before checkout. Check and build the exact approved merge SHA with read-only permissions, no environment secrets or shared cache, and stage a run-attempt artifact. Verify drafts are eligible, forks and non-contributors are not, and a failed check cannot stage a preview.
+- [x] 1.3 Keep `checks.yml` read-only and non-publishing. Add a `main`-owned preview build that verifies current write access and same-repository PR identity before checkout. Check and build the exact approved merge SHA with read-only permissions, no environment secrets or shared cache, and stage a run-attempt artifact. Verify drafts are eligible, forks and non-contributors are not, and a failed check cannot stage a preview.
 
 ## 2. Protected preview publishing
 
@@ -22,4 +22,5 @@
 
 - `actionlint`, `npm run check`, the release and publisher tests, and the same-origin Chromium preview test passed. The hosted sibling workflow is installed; the production Pages URL and `main`-only environment are unchanged.
 - The dedicated SSH deploy key authenticated to `keycraft-previews`; GitHub denied a dry-run write to `keycraft`. Only the source `main`-restricted `preview-publish` environment holds the deployment key.
+- Hosted draft builds used the `main` workflow and attested the exact merge SHA. The fork and non-contributor gates passed focused tests; no external fork fixture was available for the hosted check.
 - [#9](https://github.com/xaviergmail/keycraft/issues/9) tracks the live deployment, credential scope, contributor and fork gates, retries, and retirement.
