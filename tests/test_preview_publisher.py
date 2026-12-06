@@ -294,16 +294,28 @@ class ReconciliationTests(unittest.TestCase):
 
 
 class DeploymentStatusTests(unittest.TestCase):
-    def test_successful_pages_job_waits_for_the_expected_live_snapshot(self) -> None:
-        run = {"run_number": 1, "status": "completed", "conclusion": "success"}
-        with (
-            patch.object(publisher, "_destination_runs", return_value=[run]),
-            patch.object(publisher, "_successful_deployment", return_value=True),
-            patch.object(publisher, "fetch_live_manifest", side_effect=[{"snapshot": "old"}, {"snapshot": "new"}]),
-        ):
-            deployed = publisher.wait_for_destination_deployment(publisher.GitHubClient(None), "a" * 40, "new", poll_seconds=0)
+    def test_waits_until_pages_serves_the_expected_snapshot(self) -> None:
+        previous = publisher.manifest_value({})
+        record = publisher.PreviewRecord(7, "a" * 40, "b" * 40, 12, 1, 12, "c" * 64, "pr/7/")
+        expected = publisher.manifest_value({7: record})
+        with patch.object(publisher, "fetch_live_manifest", side_effect=[previous, publisher.PublisherError("HTTP 404"), expected]):
+            deployed = publisher.wait_for_destination_deployment(expected["snapshot"], poll_seconds=0)
         self.assertTrue(deployed.deployed)
-        self.assertEqual(deployed.live_manifest, {"snapshot": "new"})
+        self.assertEqual(deployed.live_manifest, expected)
+
+    def test_failed_publication_preserves_the_last_served_snapshot(self) -> None:
+        previous = publisher.manifest_value({})
+        with patch.object(publisher, "fetch_live_manifest", return_value=previous):
+            deployed = publisher.wait_for_destination_deployment("a" * 64, timeout_seconds=0)
+        self.assertFalse(deployed.deployed)
+        self.assertEqual(deployed.live_manifest, previous)
+
+    def test_rejects_a_served_manifest_with_missing_snapshot_records(self) -> None:
+        record = publisher.PreviewRecord(7, "a" * 40, "b" * 40, 12, 1, 12, "c" * 64, "pr/7/")
+        manifest = publisher.manifest_value({7: record})
+        manifest["previews"] = []
+        with self.assertRaisesRegex(publisher.PublisherError, "snapshot digest is incorrect"):
+            publisher._manifest_from_bytes(publisher._canonical_json(manifest))
 
     def test_failed_candidate_has_no_live_link(self) -> None:
         body = publisher.build_comment(
