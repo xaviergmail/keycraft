@@ -94,71 +94,132 @@ class ArchiveTrustTests(unittest.TestCase):
 
 
 class WorkflowEvidenceTests(unittest.TestCase):
-    def test_run_id_and_run_number_are_not_confused_with_merge_sha(self) -> None:
-        head = "a" * 40
-        run = {
-            "id": 47015464614,
-            "run_number": 88,
-            "run_attempt": 2,
-            "name": "Check pull requests",
-            "path": ".github/workflows/checks.yml",
-            "workflow_id": 436733181,
-            "event": "pull_request",
-            "status": "completed",
-            "conclusion": "success",
-            "head_sha": head,
-            "head_branch": "feature",
-            "repository": {"full_name": "xaviergmail/keycraft"},
-            "head_repository": {"full_name": "xaviergmail/keycraft"},
-            "pull_requests": [
-                {"number": 7, "base": {"ref": "main"}, "head": {"sha": head}}
-            ],
-        }
-        pr = publisher.PullRequest(
-            7, head, "b" * 40, "main", "xaviergmail/keycraft", "xaviergmail/keycraft", False
-        )
-        identity = publisher.validate_workflow_run(run, pr, expected_workflow_id=436733181)
-        self.assertEqual(identity.id, 47015464614)
-        self.assertEqual(identity.run_number, 88)
-        self.assertNotEqual(identity.head_sha, pr.merge_sha)
-        for wrong, message in [
-            ({**run, "head_repository": {"full_name": "someone/fork"}}, "fork workflow"),
-            ({**run, "head_sha": "d" * 40}, "not the current PR head"),
-            ({**run, "conclusion": "failure"}, "did not complete successfully"),
-        ]:
-            with self.subTest(message=message), self.assertRaisesRegex(publisher.PublisherError, message):
-                publisher.validate_workflow_run(wrong, pr, expected_workflow_id=436733181)
+    repository = {"full_name": "xaviergmail/keycraft"}
+    head = "a" * 40
+    merge = "b" * 40
+    run_id = 47015464614
 
-    def test_complete_inventory_seam_keeps_internal_and_skips_fork(self) -> None:
-        internal = {
+    def setUp(self) -> None:
+        super().setUp()
+        self.internal = {
             "number": 7,
             "state": "open",
             "draft": True,
-            "merge_commit_sha": "b" * 40,
-            "base": {"ref": "main", "repo": {"full_name": "xaviergmail/keycraft"}},
-            "head": {"sha": "a" * 40, "repo": {"full_name": "xaviergmail/keycraft"}},
+            "mergeable": True,
+            "merge_commit_sha": self.merge,
+            "base": {"ref": "main", "repo": self.repository},
+            "head": {"sha": self.head, "repo": self.repository},
+            "user": {"login": "author"},
         }
-        fork = {
-            "number": 8,
-            "state": "open",
-            "base": {"ref": "main", "repo": {"full_name": "xaviergmail/keycraft"}},
-            "head": {"sha": "c" * 40, "repo": {"full_name": "someone/fork"}},
+        self.run = {
+            "id": self.run_id,
+            "run_number": 88,
+            "run_attempt": 2,
+            "name": "Build KeyCraft preview",
+            "display_title": "KeyCraft preview #7",
+            "path": ".github/workflows/build-previews.yml",
+            "workflow_id": 436733181,
+            "event": "workflow_run",
+            "status": "completed",
+            "conclusion": "success",
+            "head_sha": "c" * 40,
+            "head_branch": "main",
+            "repository": self.repository,
+            "head_repository": self.repository,
         }
+        self.pr = publisher.PullRequest(7, self.head, self.merge, "author", True)
+
+    def api(self, *, internal=None, access=None, rows=None, jobs=()):
+        pr = self.internal if internal is None else internal
+        permissions = {"author": "write", "maintainer": "admin"} if access is None else access
+        run = self.run
+        commit = self.merge
 
         class FakeApi:
-            def paginate(self, *args, **kwargs):
-                return iter([internal, fork])
+            def get_json(self, path, **kwargs):
+                if "/collaborators/" in path:
+                    return {"permission": permissions.get(path.split("/")[-2], "read")}
+                if "/pulls/" in path:
+                    return pr
+                if path.endswith("/merge"):
+                    return {"object": {"sha": commit}}
+                if "/actions/runs/" in path:
+                    return run
+                raise AssertionError(path)
 
-        inventory = publisher.fetch_open_inventory(FakeApi())
-        self.assertEqual([pr.number for pr in inventory], [7])
-        self.assertEqual(inventory[0].merge_sha, "b" * 40)
+            def paginate(self, path, *, list_key=None, **kwargs):
+                if path.endswith("/pulls"):
+                    return iter(rows if rows is not None else [pr])
+                if list_key == "jobs":
+                    return iter(jobs)
+                raise AssertionError(f"unexpected access before admission: {path}")
+
+        return FakeApi()
+
+    def test_only_main_preview_runs_are_accepted(self) -> None:
+        identity = publisher.validate_workflow_run(self.run, self.pr, expected_workflow_id=436733181)
+        self.assertEqual((identity.id, identity.run_number, identity.attempt), (self.run_id, 88, 2))
+        for fields, message in [
+            ({"head_repository": {"full_name": "someone/fork"}}, "source repository"),
+            ({"head_branch": "feature"}, "did not originate on main"),
+            ({"event": "pull_request"}, "did not originate on main"),
+            ({"path": ".github/workflows/checks.yml"}, "preview build workflow"),
+            ({"display_title": "KeyCraft preview #8"}, "different pull request"),
+            ({"conclusion": "failure"}, "did not complete successfully"),
+        ]:
+            with self.subTest(message=message), self.assertRaisesRegex(publisher.PublisherError, message):
+                publisher.validate_workflow_run({**self.run, **fields}, self.pr, expected_workflow_id=436733181)
+
+    def test_dispatch_cannot_bypass_contributor_or_fork_gate(self) -> None:
+        event = {"repository": self.repository, "inputs": {"pr": "7"}}
+        authorize = publisher.authorize_preview
+        self.assertEqual(authorize(self.api(), "workflow_dispatch", event, "maintainer", "maintainer"), self.pr)
+        self.assertIsNone(authorize(self.api(), "workflow_dispatch", event, "maintainer", "reader"))
+        self.assertIsNone(authorize(
+            self.api(access={"author": "read", "maintainer": "admin"}),
+            "workflow_dispatch", event, "maintainer", "maintainer",
+        ))
+        fork = {**self.internal, "head": {"sha": self.head, "repo": {"full_name": "elsewhere/keycraft"}}}
+        self.assertIsNone(authorize(self.api(internal=fork), "workflow_dispatch", event, "maintainer", "maintainer"))
+
+    def test_stale_or_failed_check_cannot_admit_a_build(self) -> None:
+        checked_run = {
+            "path": ".github/workflows/checks.yml", "event": "pull_request", "conclusion": "success",
+            "repository": self.repository, "head_repository": self.repository, "head_sha": self.head,
+            "actor": {"login": "maintainer"},
+            "pull_requests": [{"number": 7, "base": {"ref": "main"}, "head": {"sha": self.head}}],
+        }
+        event = {"repository": self.repository, "workflow_run": checked_run}
+        authorize = publisher.authorize_preview
+        self.assertEqual(authorize(self.api(), "workflow_run", event, "maintainer", "maintainer"), self.pr)
+        moved = {**self.internal, "head": {**self.internal["head"], "sha": "e" * 40}}
+        self.assertIsNone(authorize(self.api(internal=moved), "workflow_run", event, "maintainer", "maintainer"))
+        for fields in [{"conclusion": "failure"}, {"triggering_actor": {"login": "reader"}}]:
+            rejected = {**event, "workflow_run": {**checked_run, **fields}}
+            self.assertIsNone(authorize(self.api(), "workflow_run", rejected, "maintainer", "maintainer"))
+
+    def test_unproven_attempt_never_downloads_a_candidate(self) -> None:
+        for job in [
+            {"name": f"Build preview 7 {self.head} {'d' * 40}", "conclusion": "success"},
+            {"name": f"Build preview 7 {self.head} {self.merge}", "conclusion": "failure"},
+        ]:
+            api = self.api(jobs=[{**job, "status": "completed"}])
+            with self.subTest(job=job), tempfile.TemporaryDirectory() as workspace:
+                with self.assertRaisesRegex(publisher.PublisherError, "exact PR head and merge"):
+                    publisher.load_verified_candidate(api, self.run, self.pr, Path(workspace), expected_workflow_id=436733181)
+
+    def test_inventory_keeps_contributor_drafts_but_not_forks_or_readers(self) -> None:
+        rows = [
+            self.internal,
+            {**self.internal, "number": 8, "head": {"repo": {"full_name": "someone/fork"}}},
+            {**self.internal, "number": 9, "user": {"login": "reader"}, "author_association": "CONTRIBUTOR"},
+        ]
+        self.assertEqual(publisher.fetch_open_inventory(self.api(rows=rows)), [self.pr])
 
 
 class ReconciliationTests(unittest.TestCase):
     def pr(self, number: int, head: str = "a" * 40) -> publisher.PullRequest:
-        return publisher.PullRequest(
-            number, head, "b" * 40, "main", "xaviergmail/keycraft", "xaviergmail/keycraft", False
-        )
+        return publisher.PullRequest(number, head, "b" * 40, "author", False)
 
     def record(self, number: int, run: int, head: str = "a" * 40) -> publisher.PreviewRecord:
         return publisher.PreviewRecord(number, head, "b" * 40, run, 1, run, f"{run:064x}", f"pr/{number}/")
@@ -195,6 +256,17 @@ class ReconciliationTests(unittest.TestCase):
 
 
 class DeploymentStatusTests(unittest.TestCase):
+    def test_successful_pages_job_waits_for_the_expected_live_snapshot(self) -> None:
+        run = {"name": "Deploy preview snapshot", "run_number": 1, "status": "completed", "conclusion": "success"}
+        with (
+            patch.object(publisher, "_destination_runs", return_value=[run]),
+            patch.object(publisher, "_successful_deployment", return_value=True),
+            patch.object(publisher, "fetch_live_manifest", side_effect=[{"snapshot": "old"}, {"snapshot": "new"}]),
+        ):
+            deployed = publisher.wait_for_destination_deployment(publisher.GitHubClient(None), "a" * 40, "new", poll_seconds=0)
+        self.assertTrue(deployed.deployed)
+        self.assertEqual(deployed.live_manifest, {"snapshot": "new"})
+
     def test_failed_candidate_has_no_live_link(self) -> None:
         body = publisher.build_comment(
             7,

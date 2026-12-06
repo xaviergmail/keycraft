@@ -6,7 +6,7 @@ Reviewers need a playable build of a pull request before merging it. Publishing 
 
 ## What Changes
 
-- Automatically build previews for open, same-repository PRs targeting `main`, including drafts, only after the existing checks pass for the revision being built. Fork PRs retain read-only checks without publication.
+- Build previews for open, same-repository PRs targeting `main`, including drafts, only when the author and requesting actor have current write access or higher. The `main` workflow checks and builds the exact merge revision. Forks and other ineligible PRs get ordinary read-only checks only.
 - Publish each preview at a stable `pr/<number>/` URL in the separate `xaviergmail/keycraft-previews` Pages repository. Report the live revision on the PR and label the page as a beta.
 - Refresh that PR’s path after a verified update, keep its last good preview on failure, and remove it after close or merge without disturbing other open previews.
 - Keep previews online-only and omit generated narration and model inputs. The approved sibling Pages path shares browser storage with production; warn reviewers and recommend a separate browser profile.
@@ -24,4 +24,4 @@ None.
 
 ## Impact
 
-The read-only PR checks gain a preview build job. A separate trusted publisher and Pages repository handle delivery. Vite, the offline entry point, and the site verifier gain an explicit preview mode. Maintainer setup needs a GitHub App installed only on the preview repository.
+The read-only PR checks do not build previews. Two `main`-owned workflows admit and build contributor changes, then verify and publish their static output to the sibling Pages repository. A repository-scoped SSH deploy key replaces the GitHub App. Vite, the offline entry point, and the site verifier retain an explicit preview mode.

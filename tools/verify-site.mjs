@@ -1,86 +1,14 @@
 #!/usr/bin/env node
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
-import { join, relative, resolve, sep } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { Script } from 'node:vm';
 import { voiceCatalog } from '../src/prompts.ts';
 import { isOggOpus, MAX_VOICE_CLIP_BYTES, MAX_VOICE_INDEX_BYTES, parseVoiceIndex, VOICE_INDEX_REF } from '../src/voice-index.ts';
+import { cleanReference, fail, namedMeta, openSite, referencesInCss, requireFile } from './site-files.mjs';
+import { verifyPreview } from './verify-preview.mjs';
 
 const [directory, ...options] = process.argv.slice(2);
-let preview;
-let requireVoice = false;
-
-function parseOptions(args) {
-  if (!args.length) return {};
-  if (args[0] === '--preview') {
-    if (args.length !== 4 || !/^[1-9]\d*$/.test(args[1]) || !Number.isSafeInteger(Number(args[1])) ||
-        !/^[0-9a-f]{40}$/.test(args[2]) || !/^[0-9a-f]{40}$/.test(args[3])) {
-      fail('Usage: node tools/verify-site.mjs <site> --preview <pr> <head> <merge>');
-    }
-    return { preview: { pr: args[1], head: args[2], merge: args[3] } };
-  }
-  if (args.length === 1 && args[0] === '--require-voice') return { requireVoice: true };
-  fail('Usage: node tools/verify-site.mjs <site> [--require-voice | --preview <pr> <head> <merge>]');
-}
-
-function fail(message) {
-  throw new Error(message);
-}
-
-function filesUnder(root, current = root) {
-  const files = [];
-  for (const entry of readdirSync(current, { withFileTypes: true })) {
-    const path = join(current, entry.name);
-    if (entry.isDirectory()) files.push(...filesUnder(root, path));
-    else if (entry.isFile()) files.push(relative(root, path).replaceAll(sep, '/'));
-    else fail(`Unsupported entry in release: ${relative(root, path)}`);
-  }
-  return files;
-}
-
-function cleanReference(reference, fromFile) {
-  if (!reference || reference.startsWith('#') || reference.startsWith('data:')) return undefined;
-  if (/^(?:[a-z][a-z\d+.-]*:|[\\/])/i.test(reference.trimStart())) fail(`External or absolute asset reference: ${reference}`);
-  const sentinel = 'https://keycraft.invalid/keycraft/';
-  const base = new URL(fromFile, sentinel);
-  let resolved;
-  try {
-    resolved = new URL(reference, base);
-  } catch {
-    fail(`Invalid asset reference: ${reference}`);
-  }
-  let pathname;
-  try {
-    pathname = decodeURIComponent(resolved.pathname);
-  } catch {
-    fail(`Invalid escaped asset reference: ${reference}`);
-  }
-  if (resolved.origin !== base.origin || !pathname.startsWith('/keycraft/')) fail(`Escaped asset reference: ${reference}`);
-  const candidate = pathname.slice('/keycraft/'.length);
-  return candidate || 'index.html';
-}
-
-function requireFile(root, name, context) {
-  const target = resolve(root, name);
-  const rootPrefix = root.endsWith(sep) ? root : `${root}${sep}`;
-  if (target !== root && !target.startsWith(rootPrefix)) fail(`Asset escapes release: ${context}`);
-  if (!existsSync(target) || !lstatSync(target).isFile()) fail(`Missing ${context}: ${name}`);
-  return target;
-}
-
-function referencesInHtml(text) {
-  const references = [];
-  const pattern = /\b(?:src|href)=(["'])(.*?)\1/gi;
-  for (const match of text.matchAll(pattern)) references.push(match[2]);
-  return references;
-}
-
-function referencesInCss(text) {
-  const references = [];
-  const pattern = /url\(\s*(["']?)(.*?)\1\s*\)/gi;
-  for (const match of text.matchAll(pattern)) references.push(match[2]);
-  return references;
-}
 
 function parsePrecache(worker) {
   const match = worker.match(/const\s+PRECACHE\s*=\s*(\[[\s\S]*?\]);/);
@@ -97,40 +25,6 @@ function parsePrecache(worker) {
   }
 }
 
-function namedMeta(text, name) {
-  const result = [];
-  for (const match of text.matchAll(/<meta\b[^>]*>/gi)) {
-    const tag = match[0];
-    const nameMatch = tag.match(/\bname\s*=\s*(["'])(.*?)\1/i);
-    if (nameMatch?.[2] !== name) continue;
-    const content = tag.match(/\bcontent\s*=\s*(["'])(.*?)\1/i)?.[2];
-    result.push({ tag, content });
-  }
-  return result;
-}
-
-function verifyPreviewMeta(index, expected) {
-  const previewMeta = namedMeta(index, 'keycraft-preview');
-  if (previewMeta.length !== 1 || previewMeta[0].content !== `${expected.pr} ${expected.head} ${expected.merge}`) {
-    fail('Preview metadata does not match the requested PR and revisions');
-  }
-  const robots = namedMeta(index, 'robots');
-  if (robots.length !== 1 || robots[0].content !== 'noindex') fail('Preview must be marked noindex');
-  if (namedMeta(index, 'keycraft-release').length) fail('Preview must not contain a production release stamp');
-  if (namedMeta(index, 'keycraft-voice-index').length) fail('Preview must not contain a voice catalog');
-}
-
-function rejectPreviewFiles(allFiles) {
-  const forbidden = /(?:^|\/)(?:manifest\.webmanifest|sw(?:\.[0-9a-f]{16})?\.js|icon(?:-\d+)?\.svg)$/i;
-  const forbiddenType = /\.(?:map|tsx?|[cm]ts|svelte|vue|onnx|bin|gguf|safetensors|pt|pth|ckpt|pb|tflite|wav|ogg|opus|mp3|m4a|aac|aiff|oga|mka|flac|webm)$/i;
-  for (const name of allFiles) {
-    if (forbidden.test(name)) fail(`Preview contains an install artifact: ${name}`);
-    if (forbiddenType.test(name)) fail(`Preview contains a disallowed file: ${name}`);
-    if (name === 'voice' || name.startsWith('voice/') || /(?:^|\/)voice-index\.[0-9a-f]{64}\.json$/i.test(name)) {
-      fail(`Preview contains narration assets: ${name}`);
-    }
-  }
-}
 
 function inspectVoiceIndex(root, index, allFiles, allowed, requiredVoice) {
   const metas = namedMeta(index, 'keycraft-voice-index');
@@ -195,41 +89,8 @@ function verifyVoiceFiles(root, allFiles, allowed, cached, voice) {
   for (const text of actualCatalog) if (!expectedCatalog.has(text)) fail(`Voice catalog has unexpected prompt: ${text}`);
 }
 
-function verify(directoryName) {
-  if (!directoryName) fail('Usage: node tools/verify-site.mjs <site-directory>');
-  const root = resolve(directoryName);
-  if (!existsSync(root) || !lstatSync(root).isDirectory()) fail(`Release directory does not exist: ${directoryName}`);
-  const allFiles = filesUnder(root);
-  if (!allFiles.length) fail('Release directory is empty');
-
-  const allowed = new Set(['index.html']);
-  const index = readFileSync(requireFile(root, 'index.html', 'entry HTML'), 'utf8');
-  for (const reference of referencesInHtml(index)) {
-    const target = cleanReference(reference, 'index.html');
-    if (target) {
-      requireFile(root, target, `HTML reference ${reference}`);
-      allowed.add(target);
-    }
-  }
-
-  if (preview) {
-    verifyPreviewMeta(index, preview);
-    rejectPreviewFiles(allFiles);
-    if (existsSync(join(root, 'voice'))) fail('Preview contains narration assets: voice/');
-    for (const name of allFiles.filter(file => file.endsWith('.css'))) {
-      const text = readFileSync(join(root, name), 'utf8');
-      for (const reference of referencesInCss(text)) {
-        const target = cleanReference(reference, name);
-        if (!target) continue;
-        requireFile(root, target, `CSS reference ${reference}`);
-        allowed.add(target);
-      }
-    }
-    const unapproved = allFiles.filter(name => !allowed.has(name)).sort();
-    if (unapproved.length) fail(`Unapproved or stale preview files: ${unapproved.join(', ')}`);
-    process.stdout.write(`Verified KeyCraft preview: ${allFiles.length} files, ${allowed.size} referenced assets.\n`);
-    return;
-  }
+function verify(directoryName, requireVoice) {
+  const { root, allFiles, index, allowed } = openSite(directoryName);
 
   const manifestName = [...allowed].find(name => name === 'manifest.webmanifest');
   if (!manifestName) fail('Entry HTML does not reference manifest.webmanifest');
@@ -298,8 +159,15 @@ function verify(directoryName) {
 }
 
 try {
-  ({ preview, requireVoice } = parseOptions(options));
-  verify(directory);
+  if (options[0] === '--preview') {
+    verifyPreview(directory, options.slice(1));
+  } else {
+    const requireVoice = options.length === 1 && options[0] === '--require-voice';
+    if (options.length && !requireVoice) {
+      fail('Usage: node tools/verify-site.mjs <site> [--require-voice | --preview <pr> <head> <merge>]');
+    }
+    verify(directory, requireVoice);
+  }
 } catch (error) {
   process.stderr.write(`Release verification failed: ${error.message}\n`);
   process.exitCode = 1;

@@ -18,19 +18,21 @@ Publish from `xaviergmail/keycraft-previews` at `https://xaviergmail.github.io/k
 
 [Pages supports one site per repository](https://docs.github.com/en/pages/getting-started-with-github-pages/what-is-github-pages). This sibling project site leaves production deployment independent. It intentionally shares the production browser origin, so the preview is not a browser security boundary.
 
-### Build in the read-only PR workflow
+### Authorize and build in the default-branch workflow
 
-Add a preview build job downstream of `checks`, eligible only for same-repository PRs targeting `main`, including drafts. Both jobs check out the same `github.sha` PR merge snapshot with persisted credentials disabled. Record the PR head separately from the tested merge SHA: they are not interchangeable. Build with the checked-in lockfile and upload a short-retention ordinary Actions artifact, not a Pages deployment artifact.
+`checks.yml` stays a read-only check for all PRs. `build-previews.yml` runs from `main` after those checks or by a maintainer's manual dispatch on `main`. Before checking out any PR code, read GitHub's current PR metadata and collaborator permissions. Require an open PR authored in the source repository and targeting `main`, and current write-equivalent access for the PR author and the original/requesting actors. Prior authorship or GitHub's historical `CONTRIBUTOR` association is not enough. Deny forks without staging an artifact.
+
+On a separate hosted runner, check out the authorized merge SHA with persisted credentials disabled. Rerun the checks on that exact merge revision so the preview does not depend on a PR-authored check workflow, and do not read or save Actions caches or pass environment secrets. Record the approved PR number and full head and merge SHAs in the trusted build job name and the short-retention artifact. Publish steps never run on the build runner.
 
 Add an explicit Vite preview build mode that keeps `base: './'`, labels the page with the PR number and revision, warns about shared production data, and disables the offline bootstrap and install manifest. Include `noindex` and verify the build under the nested preview path. Use a strict preview file inventory without relaxing default production verification. The artifact is only the verified site plus transport metadata, not raw sources, installable PWA assets, generated narration files, or model inputs. Previews use the local no-catalog mode and do not trigger narration rendering.
 
 ### Separate publishing credentials from PR artifacts
 
-A trusted KeyCraft `main` workflow reconciles after `checks.yml` completes and after a PR to `main` closes or merges. The close trigger is metadata-only `pull_request_target`; neither it nor the `workflow_run` job checks out a PR revision. Provide a manual reconcile and a daily sweep for missed events or retargeted PRs.
+A trusted `main` workflow reconciles on completion of `build-previews.yml` and after a PR to `main` closes or merges. The close trigger is metadata-only `pull_request_target`. Check out `refs/heads/main` explicitly, not a ref from event data. Provide a manual reconcile and a daily sweep for missed events or retargeted PRs.
 
-Query GitHub for open PRs and their checked runs. Verify source repository, workflow ID, event, associated PR and base, head SHA, successful checks/build, and artifact run and attempt. Select the fixed artifact name for that attempt; never derive paths, commands, or destinations from an artifact, branch name, or PR text. Treat bytes as untrusted: constrain extracted size and file count, reject links, path escapes, duplicate entries and unexpected files, and verify the static asset closure with the trusted verifier. Do not import PR caches, execute artifact scripts, or install dependencies from them.
+Query GitHub for currently eligible PRs and their default-branch preview runs. Verify the repository, workflow ID, `main` ref, event, run and attempt, and the successful job stamped with the approved head and merge. Match the artifact metadata to that job and recheck the current merge and contributor eligibility before replacing the site. Constrain extracted size and file count, reject links, path escapes, duplicate entries and unexpected files, and verify the static closure with the standalone `main` verifier. Do not install dependencies from PR output or execute artifact scripts.
 
-Only the trusted publisher can mint a short-lived GitHub App token, using a `main`-restricted environment. Install the App on the preview repository only; grant permission to write its site content and read its deployment results, not to change workflows or access production. A trusted workflow in the preview repository packages `site/` from its exact `main` push and uses that repository’s own Pages environment. [App-token pushes can trigger workflows](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow#triggering-a-workflow-from-a-workflow); the default Actions token cannot serve as this cross-repository credential.
+Only the trusted publisher uses the write-enabled SSH deploy key installed on `xaviergmail/keycraft-previews`, stored in the source's `main`-only `preview-publish` environment. The key grants Git access to the sibling repository, not source Git/API access or access to its Pages environment. The publisher changes only `site/`; the sibling's `main` Pages workflow packages it independently. Public REST and live Pages responses prove deployment; the source Actions token can only read source evidence and update status comments.
 
 ### Reconcile whole snapshots; report what actually deployed
 
@@ -40,10 +42,10 @@ Serialize the target site’s deployments separately, rejecting stale snapshot r
 
 ## Risks / Trade-offs
 
-- **Public beta builds:** Same-origin code can read or change production saves, voice data, caches, and worker registrations. Only trusted repository branches are eligible. Use a disposable browser profile to keep personal progress separate. The publisher's structural checks protect the deployment pipeline; they do not sandbox the beta code.
+- **Public beta builds:** Same-origin code can read or change production saves, voice data, caches, and worker registrations. Only same-repository PRs by current write contributors are eligible. Use a disposable browser profile to keep personal progress separate. Structural verification does not sandbox the beta code.
 - **Single-site replacement:** GitHub Pages replaces the entire preview site on deployment. Retain one live version per open PR and enforce per-preview and total size budgets below the [Pages limits](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits). Removing a path does not erase public Git history or copies already downloaded.
 - **No offline previews:** Reviewers can test the app online. Keep the existing disposable production-build harness for install, offline reload, and safe updates rather than making a closed PR’s cached worker linger.
 
 ## Migration Plan
 
-Configure the sibling Pages repository, `main`-restricted environments and preview-only App before enabling the publisher. Prove publication and cleanup with two disposable internal PRs, and use a disposable browser profile to verify worker scope and the shared-data warning. To roll back, disable the preview publisher, revoke its token and retire the sibling site independently.
+Configure the sibling Pages repository, `main`-restricted environments and sibling-only write deploy key before enabling the publisher. Prove publication and cleanup with two disposable contributor PRs, and verify worker scope and the shared-data warning in a disposable browser profile. To roll back, disable previews, revoke the deploy key and retire the sibling site independently.

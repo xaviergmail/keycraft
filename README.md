@@ -39,7 +39,7 @@ Run `npm run test:publisher` with Python 3 to exercise preview intake and reconc
 ## Publish to GitHub Pages
 
 1. A repository administrator sets **Settings → Pages → Build and deployment → Source** to **GitHub Actions** and makes sure the `github-pages` environment allows deployments from `main`.
-2. Open a pull request to run the [read-only checks workflow](.github/workflows/checks.yml). It cannot publish to Pages or render narration. After those checks, an internal PR to `main` can stage an online-only preview artifact.
+2. Open a pull request to run the [read-only checks workflow](.github/workflows/checks.yml). It cannot build previews, publish to Pages, or render narration. A separate workflow on `main` checks and builds previews for eligible contributors.
 3. Push to `main` only after public voice clearance is recorded. The [Pages workflow](.github/workflows/pages.yml) checks that exact revision, renders its narration catalog, and verifies the site before upload. Missing clearance, incomplete audio, or a failed check leaves the previous site live. No local rebuild is needed for Pages.
 4. Open **Actions → Deploy to GitHub Pages** and select the run for that commit. Check that `checks`, `build`, and `deploy` succeeded. Open the URL shown by the `deploy` job (normally `https://xaviergmail.github.io/keycraft/`) and answer a drill to confirm the site works.
 
@@ -49,11 +49,13 @@ Progress and cached voice clips stay on the browser origin where they were saved
 
 The Pages build uses Piper 1.4.2 and ONNX Runtime 1.24.4 on Python 3.12, the [pinned Lessac Medium voice](https://huggingface.co/rhasspy/piper-voices/blob/670c4b326e8dfbdbbe6c14a9c5f56d4bb93dcd05/en/en_US/lessac/medium/MODEL_CARD), and FFmpeg/libopus at a 24 kb/s target. [`tools/render-voice.py`](tools/render-voice.py) verifies the model and config digests. The checked revision's `voiceCatalog()` supplies the exact text keys. The release includes the index and clips, not the renderer or model; the worker precaches the index, not the clips.
 
-The [upstream license guidance](https://github.com/OHF-Voice/piper1-gpl/blob/main/docs/LICENSING.md#the-lessac-base-voice) does not establish public distribution rights for Lessac audio. Restrict the source repository's `narration-release` environment to `main`. Do not set its `KEYCRAFT_LESSAC_CLEARANCE` secret until a maintainer verifies permission to publish the pinned model's generated clips. It is a JSON record with `modelSha256` (the pinned `MODEL_SHA` in `tools/render-voice.py`), `use` set to `public-keycraft-pages-opus`, `reference` (an HTTPS link to the permission record), and `attribution` (the approved public credit). Only the credit is published.
+The maintainer cleared the generated Lessac clips for KeyCraft's non-commercial educational use in [#10](https://github.com/xaviergmail/keycraft/issues/10). Restrict the source repository's `narration-release` environment to `main`. Its `KEYCRAFT_LESSAC_CLEARANCE` secret is a JSON record with `modelSha256` (the pinned `MODEL_SHA` in `tools/render-voice.py`), `use` set to `public-keycraft-pages-opus`, `reference` (the HTTPS clearance record), and `attribution` (the public voice and dataset credit). Only that credit is published. Revisit clearance before changing the voice or use; never publish the model.
 
 ### PR previews
 
 Preview links use `https://xaviergmail.github.io/keycraft-previews/pr/<number>/`. These are public beta builds, not the official release. They share production browser storage because the host is the same. Use a separate browser profile if you want to keep your progress separate. Preview builds have no install manifest, service worker, or recordings.
+
+Previews are limited to open same-repository PRs targeting `main`, including drafts. The author and requesting actor need current repository write, maintain, or admin access; a prior contribution alone does not qualify. Forks receive ordinary read-only checks even if their authors have write access. Both [preview builds](.github/workflows/build-previews.yml) and [publication](.github/workflows/publish-previews.yml) are controlled by `main`.
 
 To build and verify a local preview:
 
@@ -67,11 +69,11 @@ npm run preview
 #### Maintainer setup and rollback
 
 1. Use GitHub Actions Pages in `xaviergmail/keycraft-previews`. Install [`tools/preview-host.yml`](tools/preview-host.yml) there as `.github/workflows/pages.yml`. Restrict the destination `github-pages` environment to `main`.
-2. Create a private GitHub App with no webhook. Grant Contents read/write, Actions read, and Deployments read; no workflow or Pages write permissions. Install it **only** on `xaviergmail/keycraft-previews`.
-3. Restrict the source `preview-publish` environment to `main`. Set its `KEYCRAFT_PREVIEW_APP_ID` variable and `KEYCRAFT_PREVIEW_APP_KEY` secret. Once the trusted workflow is on `main` and the installation scope is verified, set source repository variable `KEYCRAFT_PREVIEWS_ENABLED` to `true`.
-4. A **Live** comment names the checked head and merge revisions on Pages. **Stale** means the link, if present, serves the last good revision. **Retired** means a verified cleanup removed the URL. Retry the destination deployment on its current `main`, then rerun the source publisher (rerun the close-event run for a failed retirement). No production deploy is involved.
+2. Generate a dedicated Ed25519 SSH deploy key. Install its public half with **Allow write access** in the sibling repository's **Settings → Deploy keys**, not in the source repository. Store the private half as `KEYCRAFT_PREVIEW_DEPLOY_KEY` in the source's `main`-restricted `preview-publish` environment. No GitHub App or cross-repository API token is needed.
+3. Once both trusted workflow files are on `main` and the sibling key scope is verified, set source repository variable `KEYCRAFT_PREVIEWS_ENABLED` to `true`. For an existing eligible PR, run `gh workflow run build-previews.yml --ref main -f pr=11` (replace `11` with its number).
+4. A **Live** comment names the checked head and merge revisions on Pages. **Stale** means the link, if present, serves the last good revision. **Retired** means a verified cleanup removed the URL. Retry the sibling deployment on its current `main` and then rerun the source publisher (use the close-event run for a failed retirement). This does not deploy the official site.
 
-To stop publishing, unset `KEYCRAFT_PREVIEWS_ENABLED` and revoke the App key or installation. To remove existing previews, disable Pages on the sibling repository; leave the official site and its environment alone.
+To stop publishing, unset `KEYCRAFT_PREVIEWS_ENABLED`, revoke the sibling deploy key, and remove the source environment secret. To remove existing previews, disable Pages on the sibling repository.
 
 ## Practice
 

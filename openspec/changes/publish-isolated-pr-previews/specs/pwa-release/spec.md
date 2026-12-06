@@ -14,11 +14,11 @@ On a push to `main`, CI SHALL build that revision and deploy only the successful
 - **THEN** the failed run does not deploy, and concurrent runs cannot overlap live deployments
 
 ### Requirement: Pull-request checks are read-only and non-publishing
-Every pull request, including one opened from a fork, SHALL receive the Node 24 type and behavioral checks using the checked-in lockfile through a plain read-only `pull_request` workflow. It SHALL NOT upload a Pages deployment artifact, deploy either site, receive deployment credentials or runner secrets, or gain elevated permissions. An eligible PR can upload an ordinary build artifact for a separate preview publisher only after its checks pass.
+Every pull request, including one opened from a fork, SHALL receive the Node 24 type and behavioral checks using the checked-in lockfile through a plain read-only `pull_request` workflow. It SHALL NOT build or stage a preview, upload a Pages deployment artifact, deploy either site, receive deployment credentials or runner secrets, or gain elevated permissions.
 
 #### Scenario: Internal or fork pull request passes checks
 - **WHEN** a pull request from the repository or a fork passes `npm run check` and `npm test`
-- **THEN** the workflow reports check success without staging, uploading, or deploying a Pages deployment artifact
+- **THEN** the workflow reports check success without staging preview or release output, or deploying either site
 - **AND** no deployment credentials or runner secrets are available to the pull-request run
 
 #### Scenario: Pull request checks fail
@@ -28,19 +28,23 @@ Every pull request, including one opened from a fork, SHALL receive the Node 24 
 ## ADDED Requirements
 
 ### Requirement: Publish checked pull request previews
-An open same-repository PR targeting `main`, including a draft, SHALL receive a public preview after its checked revision passes build and site verification. The preview SHALL have a stable PR-specific path on a dedicated GitHub Pages site. Identify the PR and checked revision on the page, and link the live preview and revision from the PR only after publication is verified. Fork PRs SHALL NOT be published.
+An open same-repository PR targeting `main`, including a draft, SHALL be eligible for a preview only when its author and requester have current repository write access or higher. The preview build SHALL use the workflow file from `main` and check the exact approved merge revision. Publish only verified previews at stable PR-specific paths on the dedicated Pages site.
 
 #### Scenario: Open an eligible PR
 - **WHEN** an eligible PR’s exact tested revision passes checks, preview build, and site verification
 - **THEN** publish its checked files at `pr/<number>/` and show a beta label and revision
-- **AND** the PR links to that preview once the expected revision is live
+- **AND** the PR links to that preview and identifies the checked revision once it is live
 
-#### Scenario: A fork passes its checks
-- **WHEN** a fork PR’s checks pass
-- **THEN** it has the ordinary check result but no preview artifact or live preview link
+#### Scenario: A fork or non-contributor passes its checks
+- **WHEN** an ordinary fork or ineligible contributor PR passes checks, including when a maintainer requests a fork preview
+- **THEN** the PR has the ordinary check result but no preview build artifact or live preview link
+
+#### Scenario: Preview workflow file changes in a pull request
+- **WHEN** the PR changes its workflow files or a maintainer dispatches a preview from a branch other than `main`
+- **THEN** only the `main` workflow can admit, build or publish the preview; the alternate workflow cannot supply a candidate or receive deployment credentials
 
 ### Requirement: Keep preview publication separate from production
-Preview builds SHALL run without publishing credentials. A trusted publisher SHALL consume only verified static output from an eligible checked run, never execute PR code with write permissions, and have no authority to modify the official release. No preview job SHALL become a required production or merge gate.
+Preview build jobs SHALL run separately from publishing, with read-only permissions and no environment secrets. A trusted `main` publisher SHALL consume only verified static output from a successful, eligible `main` preview build and SHALL NOT execute PR code. Use a write-enabled Git deploy key scoped to the sibling preview repository, without a GitHub App or production write/deployment authority. No preview job SHALL become a required production or merge gate.
 
 #### Scenario: Unverified output reaches the publisher
 - **WHEN** a build artifact has no verified matching run, fails site verification, or contains disallowed files

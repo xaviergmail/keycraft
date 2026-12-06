@@ -10,7 +10,7 @@ KeyCraft currently asks each browser to download a model and synthesize the same
 - **BREAKING:** Replace the default Kokoro voice with prerecorded narration. Remove browser model downloads and synthesis. Old Kokoro clips are not compatible with the new voice and are not played by it; leave the old cache intact for older clients. Keep mute and the explicit Browser voice preference.
 - Fetch current and predictable next clips on demand, reuse matching clips from on-device storage across reloads, and keep Browser voice and written prompts as fallbacks. Allow no more than 100 ms for a prerecorded clip to become ready; a late download must not interrupt fallback.
 - Change the optional catalog preparation action to download missing clips for offline use. Show the download size and durable progress; don't download the catalog during installation or ordinary practice.
-- No backend, transfer of player data, hosting move, autoplay policy change, or change to drills, scoring, or stored progress. This is the Piper/Lessac path evaluated in #8, not a Kokoro CI benchmark or a claim that the voice is already cleared for release. Related to [#7](https://github.com/xaviergmail/keycraft/issues/7).
+- No backend, transfer of player data, hosting move, autoplay policy change, or change to drills, scoring, or stored progress. This uses the Piper/Lessac path evaluated in #8. [Maintainer clearance in #10](https://github.com/xaviergmail/keycraft/issues/10) covers the generated clips for KeyCraft's educational, non-commercial Pages use, not redistribution of the model or a change in use. Related to [#7](https://github.com/xaviergmail/keycraft/issues/7).
 
 ## Capabilities
 

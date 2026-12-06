@@ -2,7 +2,7 @@
 
 ## 1. Voice inputs and catalog generation
 
-- [ ] 1.1 Record the pinned Lessac model/config provenance and clearance to distribute its rendered output on public Pages, with any required attribution. Verify the clearance covers the selected voice and use; no public clips or rollout without it.
+- [x] 1.1 Record the pinned Lessac model/config provenance and clearance to distribute its rendered output on public Pages, with any required attribution. Verify the clearance covers the selected voice and use; no public clips or rollout without it.
 - [x] 1.2 Adapt the Piper/Opus renderer from PR #8 for the exact `voiceCatalog()` of the checked revision. Stage a clean index and content-addressed clips; record profile, bytes, count, and stage timings. Run a real short render through `ffprobe` and confirm each sample resolves under its original prompt text, including `Eh` mapped to `Ay` only for synthesis.
 
 ## 2. Release integration
@@ -27,4 +27,4 @@
 
 - Local renderer smoke: four pinned Lessac clips, 15,963 encoded bytes in 3.782 seconds. `ffprobe` identified Opus; Chromium and WebKit decoded and replayed the four private samples. Playback was instrumented, not a listening sign-off. No rendered speech was uploaded.
 - `npm run check`, focused voice/release tests, `actionlint`, and Chromium packaged-app tests passed. Successive releases kept the old app through a progression stage and bulk download without losing progress, reused compatible recordings, fell back for an actual retired clip URL, and fetched fresh audio for an incompatible rendering.
-- [#10](https://github.com/xaviergmail/keycraft/issues/10) tracks documented public clearance, listening sign-off, and the full pack rehearsal. Missing clearance stopped the renderer before a public build.
+- The maintainer's [clearance in #10](https://github.com/xaviergmail/keycraft/issues/10#issuecomment-7465809731) is recorded with the pinned model digest and attribution in the `main`-only `narration-release` environment. `render-voice.py --check-clearance` accepted that record. No change in authorized use or model redistribution.

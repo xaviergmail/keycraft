@@ -9,7 +9,6 @@ trusted checkout's static site verifier.
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import io
 import json
@@ -31,8 +30,8 @@ from typing import Any, Iterable, Mapping, Sequence
 
 SOURCE_REPOSITORY = "xaviergmail/keycraft"
 DESTINATION_REPOSITORY = "xaviergmail/keycraft-previews"
-SOURCE_WORKFLOW = "Check pull requests"
-SOURCE_WORKFLOW_FILE = ".github/workflows/checks.yml"
+BUILD_WORKFLOW = "Build KeyCraft preview"
+BUILD_WORKFLOW_FILE = "build-previews.yml"
 DESTINATION_WORKFLOW = "Deploy preview snapshot"
 DESTINATION_BRANCH = "main"
 DESTINATION_PAGES_URL = "https://xaviergmail.github.io/keycraft-previews/"
@@ -103,9 +102,7 @@ class PullRequest:
     number: int
     head_sha: str
     merge_sha: str | None
-    base_ref: str
-    base_repository: str
-    head_repository: str
+    author: str
     draft: bool
 
 
@@ -231,6 +228,21 @@ def _repository(value: Any) -> str | None:
     return value.get("full_name") if isinstance(value, dict) else None
 
 
+def _login(user: Any) -> str:
+    login = user.get("login") if isinstance(user, dict) else None
+    if not isinstance(login, str) or not login:
+        raise InventoryError("GitHub did not identify a PR author or workflow actor")
+    return login.lower()
+
+
+def has_write_access(api: GitHubClient, login: str, source_repository: str = SOURCE_REPOSITORY) -> bool:
+    user = urllib.parse.quote(login, safe="")
+    value = api.get_json(f"/repos/{source_repository}/collaborators/{user}/permission")
+    if not isinstance(value, dict) or not isinstance(value.get("permission"), str):
+        raise InventoryError(f"GitHub did not return a repository permission for {login}")
+    return value["permission"] in ("admin", "maintain", "write")
+
+
 def parse_pull_request(value: Any, *, source_repository: str = SOURCE_REPOSITORY) -> PullRequest | None:
     """Parse one API PR row; return None for an ineligible fork/base without hiding malformed data."""
     if not isinstance(value, dict):
@@ -254,7 +266,7 @@ def parse_pull_request(value: Any, *, source_repository: str = SOURCE_REPOSITORY
     draft = value.get("draft", False)
     if not isinstance(draft, bool):
         raise InventoryError(f"pull request #{number} has an invalid draft flag")
-    return PullRequest(number, head_sha, merge_sha, "main", source_repository, head_repository, draft)
+    return PullRequest(number, head_sha, merge_sha, _login(value.get("user")), draft)
 
 
 def _canonical_zip_name(name: str) -> tuple[str, bool]:
@@ -456,14 +468,13 @@ def enforce_snapshot_budget(root: str | os.PathLike[str]) -> None:
 def verify_preview_site(site_dir: str | os.PathLike[str], metadata: CandidateMetadata, *, root: Path | None = None) -> None:
     """Run only the trusted checkout's verifier against an extracted candidate."""
     trusted_root = root or Path(__file__).resolve().parents[1]
-    verifier = trusted_root / "tools" / "verify-site.mjs"
+    verifier = trusted_root / "tools" / "verify-preview.mjs"
     if not verifier.is_file():
         raise PublisherError(f"trusted site verifier is missing: {verifier}")
     command = [
         "node",
         str(verifier),
         str(Path(site_dir).resolve()),
-        "--preview",
         str(metadata.pr),
         metadata.head,
         metadata.merge,
@@ -497,9 +508,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 class GitHubClient:
     """Small REST client with strict pagination and no GitHub SDK dependency."""
 
-    def __init__(self, token: str, *, api_url: str | None = None, timeout: float = 30.0):
-        if not token:
-            raise PublisherError("GitHub API token is missing")
+    def __init__(self, token: str | None, *, api_url: str | None = None, timeout: float = 30.0):
         self.token = token
         self.api_url = (api_url or os.environ.get("GITHUB_API_URL", "https://api.github.com")).rstrip("/")
         self.timeout = timeout
@@ -523,10 +532,11 @@ class GitHubClient:
                 url += ("&" if "?" in url else "?") + encoded
         headers = {
             "Accept": accept,
-            "Authorization": f"Bearer {self.token}",
             "User-Agent": "keycraft-preview-publisher",
             "X-GitHub-Api-Version": "2022-11-28",
         }
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
         payload = None
         if body is not None:
             payload = json.dumps(body, separators=(",", ":")).encode("utf-8")
@@ -670,48 +680,46 @@ def fetch_open_inventory(api: GitHubClient, *, source_repository: str = SOURCE_R
     )
     inventory: list[PullRequest] = []
     seen: set[int] = set()
+    contributor: dict[str, bool] = {}
     for row in raw_rows:
         parsed = parse_pull_request(row, source_repository=source_repository)
         if parsed is None:
-            # Forks and non-main targets are intentionally part of the complete response but not
-            # the eligible publication set.  Their paths, if any, are retired below.
             continue
         if parsed.number in seen:
             raise InventoryError(f"GitHub returned duplicate open PR #{parsed.number}")
         seen.add(parsed.number)
-        inventory.append(parsed)
+        if parsed.author not in contributor:
+            contributor[parsed.author] = has_write_access(api, parsed.author, source_repository)
+        if contributor[parsed.author]:
+            inventory.append(parsed)
     return sorted(inventory, key=lambda item: item.number)
 
 def fetch_current_pr(api: GitHubClient, pr: PullRequest, *, source_repository: str = SOURCE_REPOSITORY) -> PullRequest:
     value = api.get_json(f"/repos/{source_repository}/pulls/{pr.number}")
     current = parse_pull_request(value, source_repository=source_repository)
-    if current is None or current.number != pr.number:
+    if current is None or current.number != pr.number or not has_write_access(api, current.author, source_repository):
         raise InventoryError(f"PR #{pr.number} is no longer an eligible open internal PR")
     if current.head_sha != pr.head_sha:
         raise InventoryError(f"PR #{pr.number} head changed during preview validation")
-    if value.get("mergeable") is False:
-        return replace(current, merge_sha=None)
+    return resolve_merge(api, current, value, source_repository)
+
+
+def resolve_merge(api: GitHubClient, pr: PullRequest, value: Mapping[str, Any], source_repository: str) -> PullRequest:
+    if value.get("mergeable") is not True or pr.merge_sha is None:
+        return replace(pr, merge_sha=None)
     ref = api.get_json(f"/repos/{source_repository}/git/ref/pull/{pr.number}/merge")
     merge = ref.get("object", {}).get("sha") if isinstance(ref, dict) else None
     merge = _sha(merge, f"pull request #{pr.number} merge SHA")
-    if current.merge_sha is not None and current.merge_sha != merge:
+    if pr.merge_sha != merge:
         raise InventoryError(f"PR #{pr.number} merge ref disagrees with pull request metadata")
-    return PullRequest(
-        current.number,
-        current.head_sha,
-        merge,
-        current.base_ref,
-        current.base_repository,
-        current.head_repository,
-        current.draft,
-    )
+    return replace(pr, merge_sha=merge)
 
 
-def parse_closed_pr_number(event: Mapping[str, Any], *, source_repository: str = SOURCE_REPOSITORY) -> int | None:
+def parse_closed_pr_number(api: GitHubClient, event: Mapping[str, Any]) -> int | None:
     if event.get("action") != "closed":
         return None
     repository = event.get("repository")
-    if _repository(repository) != source_repository:
+    if _repository(repository) != SOURCE_REPOSITORY:
         return None
     pull_request = event.get("pull_request")
     if not isinstance(pull_request, dict):
@@ -720,36 +728,62 @@ def parse_closed_pr_number(event: Mapping[str, Any], *, source_repository: str =
     head = pull_request.get("head")
     if not isinstance(base, dict) or not isinstance(head, dict):
         return None
-    if base.get("ref") != "main" or _repository(head.get("repo")) != source_repository:
+    if (
+        base.get("ref") != "main"
+        or _repository(head.get("repo")) != SOURCE_REPOSITORY
+        or not has_write_access(api, _login(pull_request.get("user")))
+    ):
         return None
     return _positive_int(pull_request.get("number"), "closed pull request number")
 
 
-def _run_associated(run: Mapping[str, Any], number: int, head_sha: str) -> bool:
-    rows = run.get("pull_requests")
-    if not isinstance(rows, list):
-        return False
-    return any(
-        isinstance(row, dict)
-        and row.get("number") == number
-        and isinstance(row.get("base"), dict)
-        and row["base"].get("ref") == "main"
-        and isinstance(row.get("head"), dict)
-        and row["head"].get("sha") == head_sha
-        for row in rows
-    )
+def authorize_preview(
+    api: GitHubClient, event_name: str, event: Mapping[str, Any], actor: str, triggering_actor: str
+) -> PullRequest | None:
+    """Admit a current contributor PR without executing anything from it."""
+    if _repository(event.get("repository")) != SOURCE_REPOSITORY:
+        return None
+    actors = {actor.lower(), triggering_actor.lower()}
+    checked_head = None
+    if event_name == "workflow_dispatch":
+        inputs = event.get("inputs", {})
+        raw_number = str(inputs.get("pr", ""))
+        if not re.fullmatch(r"[1-9][0-9]{0,15}", raw_number):
+            raise PublisherError("Dispatch requires a positive pull request number")
+        number = _positive_int(int(raw_number), "dispatched pull request number")
+    elif event_name == "workflow_run":
+        run = event.get("workflow_run", {})
+        rows = run.get("pull_requests")
+        if (
+            run.get("path") != ".github/workflows/checks.yml"
+            or run.get("event") != "pull_request"
+            or run.get("conclusion") != "success"
+            or _repository(run.get("repository")) != SOURCE_REPOSITORY
+            or _repository(run.get("head_repository")) != SOURCE_REPOSITORY
+            or not rows
+            or rows[0].get("base", {}).get("ref") != "main"
+        ):
+            return None
+        number = _positive_int(rows[0].get("number"), "checked pull request number")
+        checked_head = _sha(rows[0].get("head", {}).get("sha"), "checked pull request head")
+        if run.get("head_sha") != checked_head:
+            return None
+        actors = {_login(run.get("actor")), _login(run.get("triggering_actor") or run.get("actor"))}
+        if triggering_actor != actor:
+            actors.add(triggering_actor.lower())
+    else:
+        return None
+    value = api.get_json(f"/repos/{SOURCE_REPOSITORY}/pulls/{number}")
+    pr = parse_pull_request(value)
+    if pr is None or pr.number != number or (checked_head is not None and pr.head_sha != checked_head):
+        return None
+    if not all(login and has_write_access(api, login) for login in sorted(actors | {pr.author})):
+        return None
+    return resolve_merge(api, pr, value, SOURCE_REPOSITORY)
 
 
-def _merge_ref_is_safe(run: Mapping[str, Any], number: int) -> bool:
-    expected = f"refs/pull/{number}/merge"
-    for key in ("ref", "merge_ref"):
-        value = run.get(key)
-        if value is not None and value != expected:
-            return False
-    head_branch = run.get("head_branch")
-    if isinstance(head_branch, str) and head_branch.startswith("refs/pull/") and head_branch != expected:
-        return False
-    return True
+def build_run_title(number: int) -> str:
+    return f"KeyCraft preview #{number}"
 
 
 def _run_identity(run: Mapping[str, Any]) -> RunIdentity:
@@ -765,45 +799,39 @@ def validate_workflow_run(
     run: Mapping[str, Any],
     pr: PullRequest,
     *,
-    expected_workflow_id: int | None = None,
+    expected_workflow_id: int,
     source_repository: str = SOURCE_REPOSITORY,
 ) -> RunIdentity:
     """Check the trusted run identity before its artifact is selected."""
     identity = _run_identity(run)
-    if run.get("name") != SOURCE_WORKFLOW:
-        raise PublisherError("workflow run name does not match checks.yml")
-    if run.get("path") != SOURCE_WORKFLOW_FILE:
-        raise PublisherError("workflow run path does not match checks.yml")
+    if run.get("name") != BUILD_WORKFLOW or run.get("path") != f".github/workflows/{BUILD_WORKFLOW_FILE}":
+        raise PublisherError("run does not belong to the main preview build workflow")
     if run.get("workflow_id") != expected_workflow_id:
-        raise PublisherError("workflow run ID does not match checks.yml")
-    if run.get("event") != "pull_request":
-        raise PublisherError("preview source run was not triggered by pull_request")
+        raise PublisherError("run does not match the main preview workflow ID")
+    if run.get("event") not in ("workflow_run", "workflow_dispatch") or run.get("head_branch") != "main":
+        raise PublisherError("preview build did not originate on main")
     if run.get("status") != "completed" or run.get("conclusion") != "success":
         raise PublisherError("preview source run did not complete successfully")
     if _repository(run.get("repository")) != source_repository:
         raise PublisherError("preview source run belongs to another repository")
     if _repository(run.get("head_repository")) != source_repository:
-        raise PublisherError("fork workflow output is not eligible for publication")
-    if identity.head_sha != pr.head_sha:
-        raise PublisherError("workflow run head SHA is not the current PR head")
-    if not _run_associated(run, pr.number, pr.head_sha):
-        raise PublisherError("workflow run is not associated with the current PR base/head")
-    if not _merge_ref_is_safe(run, pr.number):
-        raise PublisherError("workflow run does not use the pull request merge ref")
+        raise PublisherError("preview build did not originate in the source repository")
+    if run.get("display_title") != build_run_title(pr.number):
+        raise PublisherError("preview run is for a different pull request")
     return identity
 
 
-def _expected_workflow_id(api: GitHubClient, source_repository: str) -> int | None:
-    value = api.get_json(f"/repos/{source_repository}/actions/workflows/checks.yml")
-    if not isinstance(value, dict) or not isinstance(value.get("id"), int):
-        raise PublisherError("GitHub did not return the trusted checks workflow ID")
-    return value["id"]
+def _expected_workflow_id(api: GitHubClient, source_repository: str) -> int:
+    value = api.get_json(f"/repos/{source_repository}/actions/workflows/{BUILD_WORKFLOW_FILE}")
+    if not isinstance(value, dict):
+        raise PublisherError("GitHub did not return the main preview workflow ID")
+    return _positive_int(value.get("id"), "main preview workflow ID")
 
 
 def _candidate_runs(api: GitHubClient, source_repository: str) -> list[dict[str, Any]]:
     rows = api.paginate(
-        f"/repos/{source_repository}/actions/workflows/checks.yml/runs",
-        params={"event": "pull_request", "status": "completed"},
+        f"/repos/{source_repository}/actions/workflows/{BUILD_WORKFLOW_FILE}/runs",
+        params={"branch": "main", "status": "completed"},
         list_key="workflow_runs",
     )
     result = [row for row in rows if isinstance(row, dict)]
@@ -824,7 +852,7 @@ def load_verified_candidate(
     pr: PullRequest,
     workspace: Path,
     *,
-    expected_workflow_id: int | None,
+    expected_workflow_id: int,
     source_repository: str = SOURCE_REPOSITORY,
     trusted_root: Path | None = None,
 ) -> CandidateSite:
@@ -845,24 +873,22 @@ def load_verified_candidate(
     )
     if detail_identity != identity:
         raise PublisherError("workflow run changed between list and detail requests")
-    jobs = list(
-        api.paginate(
-            f"/repos/{source_repository}/actions/runs/{identity.id}/attempts/{identity.attempt}/jobs",
-            list_key="jobs",
-        )
+    pr = fetch_current_pr(api, pr, source_repository=source_repository)
+    if pr.merge_sha is None:
+        raise PublisherError("preview PR has no mergeable revision")
+    job_name = f"Build preview {pr.number} {pr.head_sha} {pr.merge_sha}"
+    jobs = api.paginate(
+        f"/repos/{source_repository}/actions/runs/{identity.id}/attempts/{identity.attempt}/jobs",
+        list_key="jobs",
     )
-    if not jobs or any(
-        not isinstance(job, dict)
-        or job.get("status") != "completed"
-        or job.get("conclusion") != "success"
+    if not any(
+        isinstance(job, dict)
+        and job.get("name") == job_name
+        and job.get("status") == "completed"
+        and job.get("conclusion") == "success"
         for job in jobs
     ):
-        raise PublisherError("not every source workflow job completed successfully")
-    names = {(str(job.get("name") or job.get("id") or "")).lower() for job in jobs if isinstance(job, dict)}
-    if not any(name == "checks" or name.endswith("/checks") for name in names):
-        raise PublisherError("successful checks job is not proven for this attempt")
-    if not any("preview" in name for name in names):
-        raise PublisherError("successful preview build job is not proven for this attempt")
+        raise PublisherError("successful build job for the exact PR head and merge is not proven for this attempt")
     artifacts = list(
         api.paginate(
             f"/repos/{source_repository}/actions/runs/{identity.id}/artifacts",
@@ -886,6 +912,7 @@ def load_verified_candidate(
     if (
         metadata.pr != pr.number
         or metadata.head != pr.head_sha
+        or metadata.merge != pr.merge_sha
         or metadata.run != identity.id
         or metadata.attempt != identity.attempt
     ):
@@ -893,9 +920,6 @@ def load_verified_candidate(
     site_dir = candidate_root / "site"
     verify_preview_site(site_dir, metadata, root=trusted_root)
     digest = tree_sha256(site_dir)
-    current = fetch_current_pr(api, pr, source_repository=source_repository)
-    if current.merge_sha != metadata.merge:
-        raise PublisherError("preview metadata merge SHA is not the current pull request merge ref")
     return CandidateSite(metadata, identity.run_number, site_dir, digest)
 
 
@@ -913,7 +937,7 @@ def collect_candidates(
     candidates: dict[int, CandidateSite] = {}
     failures: dict[int, str] = {}
     for pr in inventory:
-        associated = [run for run in runs if _run_associated(run, pr.number, pr.head_sha)]
+        associated = [run for run in runs if run.get("display_title") == build_run_title(pr.number)]
         for run in associated:
             try:
                 candidate = load_verified_candidate(
@@ -927,9 +951,7 @@ def collect_candidates(
                 )
             except PublisherError as error:
                 failures[pr.number] = str(error)
-                continue
-            if candidate.metadata.head != pr.head_sha:
-                failures[pr.number] = "candidate head is no longer the current PR head"
+                print(f"PR #{pr.number} preview run {run.get('id')} rejected: {error}", file=sys.stderr)
                 continue
             candidates[pr.number] = candidate
             failures.pop(pr.number, None)
@@ -1042,12 +1064,11 @@ def reconcile_snapshot(
     )
 
 
-def _run_git(args: Sequence[str], cwd: Path, *, env: Mapping[str, str], check: bool = True) -> subprocess.CompletedProcess[str]:
+def _run_git(args: Sequence[str], cwd: Path) -> subprocess.CompletedProcess[str]:
     try:
         result = subprocess.run(
             ["git", *args],
             cwd=cwd,
-            env=dict(env),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -1056,33 +1077,22 @@ def _run_git(args: Sequence[str], cwd: Path, *, env: Mapping[str, str], check: b
         )
     except OSError as error:
         raise PublisherError(f"git command failed to start: {error}") from error
-    if check and result.returncode != 0:
+    if result.returncode != 0:
         detail = (result.stderr or result.stdout).strip().replace("\n", " ")
         raise PublisherError(f"git {' '.join(args[:2])} failed: {detail[:500]}")
     return result
 
 
-def _git_environment(token: str) -> dict[str, str]:
-    encoded = base64.b64encode(f"x-access-token:{token}".encode("utf-8")).decode("ascii")
-    environment = os.environ.copy()
-    # Git reads this configuration from the child environment, so the token is not placed in a
-    # remote URL, shell command, commit, or workflow log.
-    environment["GIT_CONFIG_COUNT"] = "1"
-    environment["GIT_CONFIG_KEY_0"] = "http.https://github.com/.extraheader"
-    environment["GIT_CONFIG_VALUE_0"] = f"AUTHORIZATION: basic {encoded}"
-    return environment
-
-
-def clone_destination(token: str, workspace: Path, *, repository: str = DESTINATION_REPOSITORY) -> Path:
-    destination = workspace / "destination"
-    url = f"https://github.com/{repository}.git"
-    _run_git(
-        ["clone", "--depth", "1", "--single-branch", "--branch", DESTINATION_BRANCH, url, str(destination)],
-        workspace,
-        env=_git_environment(token),
-    )
-    _run_git(["fetch", "--no-tags", "origin", DESTINATION_BRANCH], destination, env=_git_environment(token))
-    _run_git(["reset", "--hard", f"origin/{DESTINATION_BRANCH}"], destination, env=_git_environment(token))
+def checked_destination(path: str) -> Path:
+    destination = Path(path)
+    if not destination.is_absolute() or not (destination / ".git").is_dir():
+        raise PublisherError("publisher requires the sibling checkout")
+    expected = f"git@github.com:{DESTINATION_REPOSITORY}.git"
+    for args in (["remote", "get-url", "origin"], ["remote", "get-url", "--push", "origin"]):
+        if _run_git(args, destination).stdout.strip() != expected:
+            raise PublisherError("refusing to write anywhere except the sibling preview repository")
+    if _run_git(["branch", "--show-current"], destination).stdout.strip() != DESTINATION_BRANCH:
+        raise PublisherError("publisher requires the sibling's main branch")
     return destination
 
 
@@ -1131,20 +1141,19 @@ def apply_snapshot(
         raise PublisherError("destination manifest became a symlink")
 
 
-def commit_and_push_snapshot(destination: Path, token: str, *, message: str) -> str:
-    env = _git_environment(token)
-    _run_git(["config", "user.name", "keycraft-preview-publisher[bot]"], destination, env=env)
-    _run_git(["config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com"], destination, env=env)
-    _run_git(["add", "--all", "--", "site"], destination, env=env)
-    staged = _run_git(["diff", "--cached", "--name-only"], destination, env=env).stdout.splitlines()
+def commit_and_push_snapshot(destination: Path, *, message: str) -> str:
+    _run_git(["config", "user.name", "keycraft-preview-publisher[bot]"], destination)
+    _run_git(["config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com"], destination)
+    _run_git(["add", "--all", "--", "site"], destination)
+    staged = _run_git(["diff", "--cached", "--name-only"], destination).stdout.splitlines()
     if any(not name.startswith("site/") for name in staged):
         raise PublisherError("preview publisher attempted to change a non-site destination file")
     if not staged:
-        return _run_git(["rev-parse", "HEAD"], destination, env=env).stdout.strip()
-    _run_git(["commit", "-m", message], destination, env=env)
+        return _run_git(["rev-parse", "HEAD"], destination).stdout.strip()
+    _run_git(["commit", "-m", message], destination)
     # No force push: a concurrent destination change makes this run fail safely and be retried.
-    _run_git(["push", "origin", f"HEAD:{DESTINATION_BRANCH}"], destination, env=env)
-    return _run_git(["rev-parse", "HEAD"], destination, env=env).stdout.strip()
+    _run_git(["push", "origin", f"HEAD:refs/heads/{DESTINATION_BRANCH}"], destination)
+    return _run_git(["rev-parse", "HEAD"], destination).stdout.strip()
 
 
 def _manifest_from_bytes(content: bytes) -> dict[str, Any]:
@@ -1203,8 +1212,8 @@ def fetch_live_preview_stamp(number: int, record: Mapping[str, Any], *, timeout:
 
 def _destination_runs(api: GitHubClient, commit: str) -> list[dict[str, Any]]:
     rows = api.get_json(
-        f"/repos/{DESTINATION_REPOSITORY}/actions/runs",
-        params={"event": "push", "head_sha": commit, "per_page": 100},
+        f"/repos/{DESTINATION_REPOSITORY}/actions/workflows/pages.yml/runs",
+        params={"branch": DESTINATION_BRANCH, "head_sha": commit, "per_page": 100},
     )
     if not isinstance(rows, dict) or not isinstance(rows.get("workflow_runs"), list):
         raise PublisherError("destination workflow API returned no run list")
@@ -1241,12 +1250,12 @@ def wait_for_destination_deployment(
     expected_snapshot: str,
     *,
     timeout_seconds: int = 300,
-    poll_seconds: float = 5.0,
+    poll_seconds: float = 10.0,
 ) -> DeploymentResult:
     deadline = time.monotonic() + timeout_seconds
     while time.monotonic() < deadline:
         runs = _destination_runs(api, commit)
-        matching = [run for run in runs if run.get("name") in (None, DESTINATION_WORKFLOW)]
+        matching = [run for run in runs if run.get("name") == DESTINATION_WORKFLOW]
         if matching:
             run = sorted(matching, key=lambda row: row.get("run_number", 0), reverse=True)[0]
             status = run.get("status")
@@ -1260,16 +1269,16 @@ def wait_for_destination_deployment(
                 if _successful_deployment(api, commit):
                     try:
                         live = fetch_live_manifest()
-                    except PublisherError as error:
-                        return DeploymentResult(False, None, str(error))
-                    if live.get("snapshot") != expected_snapshot:
-                        return DeploymentResult(False, live, "destination served a stale snapshot")
-                    return DeploymentResult(True, live, "destination Pages deployment is live")
-                try:
-                    live = fetch_live_manifest()
-                except PublisherError:
-                    live = None
-                return DeploymentResult(False, live, "destination workflow completed without a successful deployment")
+                    except PublisherError:
+                        live = None
+                    if live is not None and live.get("snapshot") == expected_snapshot:
+                        return DeploymentResult(True, live, "destination Pages deployment is live")
+                else:
+                    try:
+                        live = fetch_live_manifest()
+                    except PublisherError:
+                        live = None
+                    return DeploymentResult(False, live, "destination workflow completed without a successful deployment")
         time.sleep(poll_seconds)
     try:
         live = fetch_live_manifest()
@@ -1355,20 +1364,38 @@ def _read_event(path: str | os.PathLike[str] | None) -> dict[str, Any]:
     return value
 
 
-def reconcile() -> int:
-    enabled = os.environ.get("KEYCRAFT_PREVIEWS_ENABLED", "").lower() in {"true", "1", "yes"}
-    if not enabled:
-        print("Preview publishing is disabled; no destination was contacted.")
+def main_source_client() -> GitHubClient:
+    if os.environ.get("GITHUB_REPOSITORY") != SOURCE_REPOSITORY or os.environ.get("GITHUB_REF") != "refs/heads/main":
+        raise PublisherError("this operation requires the source repository's main workflow")
+    token = os.environ.pop("GITHUB_TOKEN", None)
+    if not token:
+        raise PublisherError("source GITHUB_TOKEN is required")
+    return GitHubClient(token)
+
+
+def authorize() -> int:
+    api = main_source_client()
+    actor = os.environ.get("GITHUB_ACTOR", "")
+    pr = authorize_preview(
+        api, os.environ.get("GITHUB_EVENT_NAME", ""), _read_event(os.environ.get("GITHUB_EVENT_PATH")),
+        actor, os.environ.get("GITHUB_TRIGGERING_ACTOR") or actor,
+    )
+    if pr is None or pr.merge_sha is None:
+        print("No eligible checked contributor PR with a current merge ref.")
         return 0
-    source_token = os.environ.get("GITHUB_TOKEN") or os.environ.get("KEYCRAFT_SOURCE_TOKEN")
-    destination_token = os.environ.get("KEYCRAFT_PREVIEW_APP_TOKEN")
-    if not source_token or not destination_token:
-        raise PublisherError("source GITHUB_TOKEN and destination App token are required")
-    source_api = GitHubClient(source_token)
-    destination_api = GitHubClient(destination_token)
-    event = _read_event(os.environ.get("KEYCRAFT_PREVIEW_EVENT_PATH") or os.environ.get("GITHUB_EVENT_PATH"))
+    print(f"Authorized PR #{pr.number}: head {pr.head_sha}, merge {pr.merge_sha}.")
+    with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+        output.write(f"pr={pr.number}\nhead={pr.head_sha}\nmerge={pr.merge_sha}\n")
+    return 0
+
+
+def reconcile() -> int:
+    source_api = main_source_client()
+    destination_api = GitHubClient(None)
+    event = _read_event(os.environ.get("GITHUB_EVENT_PATH"))
+    destination = checked_destination(os.environ.get("KEYCRAFT_PREVIEW_DESTINATION", ""))
     inventory = fetch_open_inventory(source_api)
-    closed_number = parse_closed_pr_number(event)
+    closed_number = parse_closed_pr_number(source_api, event)
     with tempfile.TemporaryDirectory(prefix="keycraft-preview-publisher-") as temporary:
         workspace = Path(temporary)
         candidates, failures = collect_candidates(source_api, inventory, workspace / "candidates", trusted_root=Path(__file__).resolve().parents[1])
@@ -1382,7 +1409,6 @@ def reconcile() -> int:
         if latest_identity != initial_identity:
             raise InventoryError("eligible PR inventory changed during candidate validation")
         inventory = latest_inventory
-        destination = clone_destination(destination_token, workspace)
         final_inventory = [fetch_current_pr(source_api, pr) for pr in fetch_open_inventory(source_api)]
         if {(pr.number, pr.head_sha) for pr in final_inventory} != {(pr.number, pr.head_sha) for pr in inventory}:
             raise InventoryError("eligible PR inventory changed before replacement")
@@ -1397,15 +1423,16 @@ def reconcile() -> int:
             retire_numbers=[closed_number] if closed_number is not None else (),
         )
         manifest_path = site_root / MANIFEST_NAME
-        manifest_missing = not manifest_path.is_file() or manifest_path.is_symlink()
-        snapshot_changed = result.changed or manifest_missing
+        snapshot_changed = result.changed
+        if not snapshot_changed and not manifest_path.is_file():
+            print("No eligible verified preview to publish.")
+            return 0
         if snapshot_changed:
             apply_snapshot(destination, existing, result, candidates)
         enforce_snapshot_budget(site_root)
         expected_snapshot = snapshot_digest(result.records)
         current_commit = commit_and_push_snapshot(
             destination,
-            destination_token,
             message=f"Reconcile KeyCraft PR previews ({expected_snapshot[:12]})",
         )
         if snapshot_changed:
@@ -1433,7 +1460,7 @@ def reconcile() -> int:
         }
         open_heads = {pr.number: pr.head_sha for pr in inventory}
         open_merges = {pr.number: pr.merge_sha for pr in inventory}
-        comment_numbers = set(open_heads) | result.retired | served_by_number.keys()
+        comment_numbers = set(result.records) | result.retired | served_by_number.keys()
         for number in sorted(comment_numbers):
             record = result.records.get(number)
             body = build_comment(
@@ -1453,9 +1480,9 @@ def reconcile() -> int:
                 # A comment cannot make a verified deployment unsafe.  Surface the failure
                 # while retaining the Pages result and allowing a later reconciliation retry.
                 print(f"warning: could not update PR #{number} preview comment: {error}", file=sys.stderr)
-        if not deployment.deployed and snapshot_changed:
-            print(f"warning: preview snapshot is staged but not live: {deployment.reason}", file=sys.stderr)
-        print(f"Preview snapshot {expected_snapshot} ({len(result.records)} staged paths); destination commit {current_commit}.")
+        if not deployment.deployed:
+            raise PublisherError(f"preview snapshot {current_commit} is not live: {deployment.reason}")
+        print(f"Preview snapshot {expected_snapshot} is live ({len(result.records)} paths); destination commit {current_commit}.")
     return 0
 
 
@@ -1463,6 +1490,10 @@ def reconcile() -> int:
 
 if __name__ == "__main__":
     try:
+        if sys.argv[1:] == ["authorize"]:
+            raise SystemExit(authorize())
+        if sys.argv[1:]:
+            raise PublisherError("usage: publish-previews.py [authorize]")
         raise SystemExit(reconcile())
     except PublisherError as error:
         print(f"preview publisher failed: {error}", file=sys.stderr)
