@@ -30,9 +30,7 @@ from typing import Any, Iterable, Mapping, Sequence
 
 SOURCE_REPOSITORY = "xaviergmail/keycraft"
 DESTINATION_REPOSITORY = "xaviergmail/keycraft-previews"
-BUILD_WORKFLOW = "Build KeyCraft preview"
 BUILD_WORKFLOW_FILE = "build-previews.yml"
-DESTINATION_WORKFLOW = "Deploy preview snapshot"
 DESTINATION_BRANCH = "main"
 DESTINATION_PAGES_URL = "https://xaviergmail.github.io/keycraft-previews/"
 PREVIEW_ARTIFACT_PREFIX = "keycraft-preview-"
@@ -804,7 +802,8 @@ def validate_workflow_run(
 ) -> RunIdentity:
     """Check the trusted run identity before its artifact is selected."""
     identity = _run_identity(run)
-    if run.get("name") != BUILD_WORKFLOW or run.get("path") != f".github/workflows/{BUILD_WORKFLOW_FILE}":
+    # Runs with a custom run-name can return it in both name and display_title.
+    if run.get("path") != f".github/workflows/{BUILD_WORKFLOW_FILE}":
         raise PublisherError("run does not belong to the main preview build workflow")
     if run.get("workflow_id") != expected_workflow_id:
         raise PublisherError("run does not match the main preview workflow ID")
@@ -1255,9 +1254,8 @@ def wait_for_destination_deployment(
     deadline = time.monotonic() + timeout_seconds
     while time.monotonic() < deadline:
         runs = _destination_runs(api, commit)
-        matching = [run for run in runs if run.get("name") == DESTINATION_WORKFLOW]
-        if matching:
-            run = sorted(matching, key=lambda row: row.get("run_number", 0), reverse=True)[0]
+        if runs:
+            run = max(runs, key=lambda row: row.get("run_number", 0))
             status = run.get("status")
             if status == "completed":
                 if run.get("conclusion") != "success":
