@@ -499,7 +499,7 @@ def verify_preview_site(site_dir: str | os.PathLike[str], metadata: CandidateMet
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, request: urllib.request.Request, fp: Any, code: int, msg: str, headers: Any) -> None:
+    def redirect_request(self, req: urllib.request.Request, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> None:
         return None
 
 
