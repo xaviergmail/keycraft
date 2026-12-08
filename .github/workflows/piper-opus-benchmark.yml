@@ -1,0 +1,77 @@
+name: Benchmark Piper to Opus
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/piper-opus-benchmark.yml'
+      - 'tools/bench-piper-opus.py'
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    if: github.event.pull_request.draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install Piper and FFmpeg
+        run: |
+          python -m pip install --only-binary=:all: 'piper-tts==1.4.2' 'onnxruntime==1.24.4'
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+
+      - name: Download the pinned Lessac medium voice
+        shell: bash
+        run: |
+          mkdir "$RUNNER_TEMP/lessac"
+          cd "$RUNNER_TEMP/lessac"
+          url=https://huggingface.co/rhasspy/piper-voices/resolve/670c4b326e8dfbdbbe6c14a9c5f56d4bb93dcd05/en/en_US/lessac/medium
+          for file in en_US-lessac-medium.onnx en_US-lessac-medium.onnx.json; do
+            curl --fail --silent --show-error --location --retry 2 --connect-timeout 10 --max-time 90 \
+              --output "$file" "$url/$file"
+          done
+          sha256sum --check <<'SUMS'
+          5efe09e69902187827af646e1a6e9d269dee769f9877d17b16b1b46eeaaf019f  en_US-lessac-medium.onnx
+          efe19c417bed055f2d69908248c6ba650fa135bc868b0e6abb3da181dab690a0  en_US-lessac-medium.onnx.json
+          SUMS
+
+      - name: Render the narration catalog to Opus
+        shell: bash
+        run: |
+          lscpu
+          node --input-type=module -e "import { voiceCatalog } from './src/prompts.ts'; console.log(JSON.stringify([...voiceCatalog()]));" |
+            python tools/bench-piper-opus.py --model "$RUNNER_TEMP/lessac/en_US-lessac-medium.onnx" --out "$RUNNER_TEMP/piper-opus" |
+            tee "$RUNNER_TEMP/piper-opus-timings.json"
+          codec=$(ffprobe -v error -select_streams a:0 -show_entries stream=codec_name -of csv=p=0 "$RUNNER_TEMP/piper-opus/0001.opus")
+          test "$codec" = opus
+          jq -r '[
+            "### Piper Lessac to Ogg Opus",
+            "",
+            "- \(.clips) clips in \(.renderSeconds) s (\(.clipsPerSecond) clips/s)",
+            "- Model load: \(.modelLoadSeconds) s; synthesis: \(.synthesisSeconds) s; Opus encoding: \(.encodingSeconds) s",
+            "- Encoded audio: \(.audioSeconds) s, \(.opusBytes) bytes at \(.opusTargetKbps) kb/s target",
+            "- Audio stays on the runner; only timings are uploaded."
+          ][]' "$RUNNER_TEMP/piper-opus-timings.json" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: piper-opus-timings
+          path: ${{ runner.temp }}/piper-opus-timings.json
+          if-no-files-found: error
+          retention-days: 7
