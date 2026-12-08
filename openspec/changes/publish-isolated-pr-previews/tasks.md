@@ -17,7 +17,7 @@
 
 - [ ] 3.1 Verify a live draft preview, overlapping contributor PRs, a rejected update, and cleanup without changing the other preview or promoting a PR to production. Verify a fork receives ordinary checks only and preview jobs are not required to merge.
 - [x] 3.2 In a disposable Chromium profile, load a production-shaped build and preview under separate paths on one origin. Play a preview drill and verify the shared-data warning, unchanged official worker scope, and no preview installation or offline readiness. Verify the official Pages URL and release permissions and trigger. Run `npm run check` and the focused release and preview browser checks after the final edits.
-- [ ] 3.3 Use the shared render action in the trusted preview workflow. Verify exact catalog coverage in the build and the complete indexed-media closure in the trusted publisher. Play actual recordings on PR #11's public preview without merging, and confirm the official site is unchanged.
+- [x] 3.3 Use the shared render action in the trusted preview workflow. Verify exact catalog coverage in the build and the complete indexed-media closure in the trusted publisher. Play actual recordings on PR #11's public preview without merging, and confirm the official site is unchanged.
 
 ## Verification
 
@@ -25,6 +25,7 @@
 - The dedicated SSH deploy key authenticated to `keycraft-previews`; GitHub denied a dry-run write to `keycraft`. Only the source `main`-restricted `preview-publish` environment holds the deployment key.
 - Hosted draft builds used the `main` workflow and attested the exact merge SHA. The fork and non-contributor gates passed focused tests; no external fork fixture was available for the hosted check.
 - In Chromium, a live PR #11 drill accepted the on-screen piano input. The beta warning, exact revision, missing install manifest, and separate production worker scope matched the contract. The [official Pages release](https://github.com/xaviergmail/keycraft/actions/runs/47716239834) passed separately.
+- The [trusted build for PR #11](https://github.com/xaviergmail/keycraft/actions/runs/48021608973) rendered and verified 1,332 Lessac prompts (7,312,258 Opus bytes). Chromium fetched and replayed `Play C.` on the [served preview](https://xaviergmail.github.io/keycraft-previews/pr/11/), then accepted the note. The official site's release stamp remained `b783d408f388a7c3`.
 - Disposable PR #12 [published a newer revision](https://github.com/xaviergmail/keycraft/actions/runs/47715340197), retained it after a [failed build with no artifact](https://github.com/xaviergmail/keycraft/actions/runs/47715550913), and returned 404 after [verified retirement](https://github.com/xaviergmail/keycraft/actions/runs/47716990646). PR #11's served revision did not change during those checks.
 - A [non-main dispatch](https://github.com/xaviergmail/keycraft/actions/runs/47714390760) skipped both jobs and uploaded nothing. The sibling rejected a [stale deployment retry](https://github.com/xaviergmail/keycraft-previews/actions/runs/47713317214/attempts/2) and [redeployed the current snapshot](https://github.com/xaviergmail/keycraft-previews/actions/runs/47715438299/attempts/2).
 - [#9](https://github.com/xaviergmail/keycraft/issues/9) records the workflow-scoped close-event policy, hosted lifecycle evidence, and outstanding external-fork CI rehearsal.
