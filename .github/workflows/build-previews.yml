@@ -49,7 +49,7 @@ jobs:
     # The publisher verifies this job name from GitHub, independently of artifact metadata.
     name: Build preview ${{ needs.authorize.outputs.pr }} ${{ needs.authorize.outputs.head }} ${{ needs.authorize.outputs.merge }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       contents: read
     env:
@@ -65,7 +65,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '24'
-      - name: Check and build the exact approved revision
+      - name: Check the exact approved revision
         shell: bash
         run: |
           set -euo pipefail
@@ -73,8 +73,27 @@ jobs:
           npm ci
           npm run check
           npm test
+      - name: Render narration
+        if: hashFiles('tools/render-voice.py') != ''
+        id: narration
+        timeout-minutes: 10
+        uses: ./.github/actions/render-narration
+        env:
+          KEYCRAFT_LESSAC_CLEARANCE: ${{ vars.KEYCRAFT_LESSAC_CLEARANCE }}
+      - name: Build and verify the approved preview
+        env:
+          NARRATION: ${{ steps.narration.outcome }}
+          KEYCRAFT_VOICE_DIR: ${{ steps.narration.outputs.directory }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          voice=()
+          if [[ "$NARRATION" == success ]]; then
+            test -n "$KEYCRAFT_VOICE_DIR"
+            voice=(--require-voice)
+          fi
           npm run build -- --mode pr-preview
-          node tools/verify-site.mjs dist --preview "$KEYCRAFT_PREVIEW_PR" "$KEYCRAFT_PREVIEW_HEAD" "$KEYCRAFT_PREVIEW_MERGE"
+          node tools/verify-site.mjs dist --preview "$KEYCRAFT_PREVIEW_PR" "$KEYCRAFT_PREVIEW_HEAD" "$KEYCRAFT_PREVIEW_MERGE" "${voice[@]}"
       - name: Assemble static preview artifact
         shell: bash
         run: |

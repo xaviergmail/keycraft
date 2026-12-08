@@ -6,7 +6,7 @@ KeyCraft currently asks each browser to download a model and synthesize the same
 
 ## What Changes
 
-- Render the exact reachable narration catalog with Piper `en_US-lessac-medium` to Ogg Opus in the checked Pages build. Publish the verified clips and a release-bound index as static files on the existing Pages origin and path. Public release requires documented clearance for distributing the rendered voice.
+- Render the exact reachable narration catalog with Piper `en_US-lessac-medium` to Ogg Opus using one CI render action. Serve verified recordings beside the exact checked production or eligible preview revision. Both public destinations require documented clearance and attribution.
 - **BREAKING:** Replace the default Kokoro voice with prerecorded narration. Remove browser model downloads and synthesis. Old Kokoro clips are not compatible with the new voice and are not played by it; leave the old cache intact for older clients. Keep mute and the explicit Browser voice preference.
 - Fetch current and predictable next clips on demand, reuse matching clips from on-device storage across reloads, and keep Browser voice and written prompts as fallbacks. Allow no more than 100 ms for a prerecorded clip to become ready; a late download must not interrupt fallback.
 - Change the optional catalog preparation action to download missing clips for offline use. Show the download size and durable progress; don't download the catalog during installation or ordinary practice.

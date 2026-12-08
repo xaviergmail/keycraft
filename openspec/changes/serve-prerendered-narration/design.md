@@ -14,17 +14,17 @@
 
 ## Decisions
 
-### Render in the existing checked Pages build
+### Render once per checked Pages or eligible preview revision
 
 After the existing checks pass, enumerate `voiceCatalog()` with Node 24 from that checkout. Adapt the serial renderer proven in [PR #8](https://github.com/xaviergmail/keycraft/pull/8): Piper 1.4.2 / ONNX Runtime 1.24.4 on Python 3.12, the pinned `en_US-lessac-medium` model and config verified by SHA-256, and FFmpeg/libopus at a 24 kb/s target in an Ogg container. Keep the original catalog string as lookup identity; map the Kokoro-only `Eh` token to `Ay` for Piper. Validate audible letter names, accidentals, compact chord names and progression cues before signing off on that mapping. Pin or record the exact toolchain and render settings. Verify nonempty output and a complete index; report elapsed time, clip count, and payload bytes. The count comes from the catalog, not the previous benchmark.
 
-Use a clean generated `.build/voice` directory and keep the model and Python environment outside the site artifact. Require a verified generated catalog in the Pages build; a local development/build run without those inputs explicitly uses Browser voice or text. This preserves an ordinary Node-only developer loop without allowing a production build to silently omit the recordings. Do not merge the benchmark-only PR workflow or publish audio from PRs. Static files on Pages avoid a new server or CDN and keep the build, application, and content in one deployment.
+Use the shared render action after checks to stage the catalog in runner temp, outside the site artifact. Both public workflows require the same model-specific clearance and attribution from the public `KEYCRAFT_LESSAC_CLEARANCE` Actions variable; preview builders get no secrets. A local build without a catalog, or a preview of a revision without the renderer, uses Browser voice or text. Never silently omit a catalog when a checked public build calls for one.
 
 ### Bind the index to the app; exclude media from the shell
 
-The index records its schema, render profile, total download bytes, and a mapping from exact narration text to clip byte count and SHA-256. The production build emits that index at `assets/voice-index.<hash>.json` and stamps a relative `keycraft-voice-index` reference into the HTML before computing the PWA release ID. The index participates in the verified core precache; clip bytes do not. The voice controller loads only its page's index and resolves `voice/<clip-sha256>.opus` against the app scope for both `/` and `/keycraft/`. Do not resolve a mutable `latest` catalog, arbitrary index URLs, or paths outside the app.
+The index records its schema, render profile, total download bytes, and each exact narration text's clip byte count and SHA-256. Both build modes emit it at `assets/voice-index.<hash>.json` and stamp the same relative `keycraft-voice-index` reference. The official release includes the index in its release ID and core precache, not the clips. The voice controller loads its page's index and resolves `voice/<clip-sha256>.opus` within the deployment scope, including nested preview paths. It does not fetch a mutable `latest` catalog or use another deployment's index.
 
-Stage media under `dist/voice/` after Vite's normal bundle assembly so it is not counted among the required bundle files. Extend the release verifier to require the index when building Pages and compare its exact text coverage, relative paths, sizes and digests with the staged output. Reject unindexed media, invalid or missing entries, and media in the precache. Keep the existing checks and Pages deployment ordering. Hash-addressed URLs are immutable even when Piper produces slightly different bytes from the same settings.
+Stage the media under `dist/voice/` outside the required PWA bundle. Check the exact text coverage in the checked revision's build, and share static index, size, digest, format, and file closure validation between the build verifier and the trusted preview publisher. Reject unindexed, invalid, or missing files and media in the official precache. The publisher checks only static output, not PR code.
 
 ### Keep rendering compatibility separate from file integrity
 

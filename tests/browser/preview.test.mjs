@@ -9,7 +9,9 @@ import { promisify } from 'node:util';
 import test from 'node:test';
 import { build } from 'vite';
 import { chromium } from 'playwright';
+import { fixtureOpus } from '../fixtures/opus.mjs';
 import { buildRelease } from './site.mjs';
+import { opusName, stageVoice } from './voice-fixture.mjs';
 
 const run = promisify(execFile);
 const previewPr = '42';
@@ -23,14 +25,17 @@ const types = {
   '.css': 'text/css; charset=UTF-8',
   '.svg': 'image/svg+xml',
   '.webmanifest': 'application/manifest+json',
+  '.json': 'application/json; charset=UTF-8',
+  '.opus': 'audio/ogg',
 };
 
-async function buildPreview(outDir) {
-  const names = ['KEYCRAFT_PREVIEW_PR', 'KEYCRAFT_PREVIEW_HEAD', 'KEYCRAFT_PREVIEW_MERGE'];
+async function buildPreview(outDir, voiceDir) {
+  const names = ['KEYCRAFT_PREVIEW_PR', 'KEYCRAFT_PREVIEW_HEAD', 'KEYCRAFT_PREVIEW_MERGE', 'KEYCRAFT_VOICE_DIR'];
   const previous = Object.fromEntries(names.map(name => [name, process.env[name]]));
   process.env.KEYCRAFT_PREVIEW_PR = previewPr;
   process.env.KEYCRAFT_PREVIEW_HEAD = previewHead;
   process.env.KEYCRAFT_PREVIEW_MERGE = previewMerge;
+  process.env.KEYCRAFT_VOICE_DIR = voiceDir;
   try {
     await build({ mode: 'pr-preview', logLevel: 'silent', build: { outDir: resolve(outDir) } });
   } finally {
@@ -40,7 +45,7 @@ async function buildPreview(outDir) {
     }
   }
   await run(process.execPath, [
-    'tools/verify-site.mjs', resolve(outDir), '--preview', previewPr, previewHead, previewMerge,
+    'tools/verify-site.mjs', resolve(outDir), '--preview', previewPr, previewHead, previewMerge, '--require-voice',
   ]);
   return { dir: resolve(outDir) };
 }
@@ -122,11 +127,12 @@ async function answerVisibleNote(page) {
   await page.locator('.feedback').filter({ hasText: /Clean|Assisted clear|Recovered/ }).waitFor();
 }
 
-test('serves an online-only preview beside an installable production baseline', async t => {
+test('plays preview recordings beside an installable production baseline', async t => {
   const root = await mkdtemp(join(tmpdir(), 'keycraft-preview-browser-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const production = await buildRelease(join(root, 'production'), 'Browser baseline');
-  const preview = await buildPreview(join(root, 'preview'));
+  const voiceDir = await stageVoice(join(root, 'voice'));
+  const preview = await buildPreview(join(root, 'preview'), voiceDir);
   const sites = await serveSites(production, preview);
   t.after(() => sites.close());
   const browser = await chromium.launch();
@@ -163,7 +169,13 @@ test('serves an online-only preview beside an installable production baseline', 
   const registrations = await previewPage.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).map(registration => registration.scope));
   assert.deepEqual(registrations, [sites.productionUrl]);
   assert.equal(await previewPage.evaluate(() => Boolean(navigator.serviceWorker.controller)), false);
+  const clipUrl = sites.previewUrl + opusName(fixtureOpus);
+  const clipResponse = previewPage.waitForResponse(response => response.url() === clipUrl);
   await startNotesLesson(previewPage);
+  assert.ok((await clipResponse).ok(), 'recording must be served under the preview path');
+  await previewPage.getByText(/^Saved [1-9]\d*\/\d+ clips/).waitFor();
+  await previewPage.getByRole('button', { name: 'Replay prompt', exact: true }).click();
+  await previewPage.getByText('Recorded voice ready.', { exact: true }).waitFor();
   await answerVisibleNote(previewPage);
   assert.equal(await previewPage.getByText(/Offline practice is ready/).count(), 0);
 });

@@ -33,19 +33,17 @@ async function release(extra: Record<string, string> = {}, {
   return directory;
 }
 
-async function previewRelease(extra: Record<string, string> = {}, metadata = {
-  pr: '12',
-  head: 'a'.repeat(40),
-  merge: 'b'.repeat(40),
-}) {
+const previewMetadata = { pr: '12', head: 'a'.repeat(40), merge: 'b'.repeat(40) };
+const previewArgs = [previewMetadata.pr, previewMetadata.head, previewMetadata.merge];
+
+async function previewRelease(extra: Record<string, string | Buffer> = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'keycraft-preview-'));
   const files = {
-    'index.html': `<meta name="robots" content="noindex"><meta name="keycraft-preview" content="${metadata.pr} ${metadata.head} ${metadata.merge}"><script src="./app.js"></script><link rel="stylesheet" href="./app.css">`,
+    'index.html': `<meta name="robots" content="noindex"><meta name="keycraft-preview" content="${previewArgs.join(' ')}"><script src="./app.js"></script><link rel="stylesheet" href="./app.css">`,
     'app.js': 'console.log("preview");',
     'app.css': '.preview { color: red; }',
   };
-  for (const [name, content] of Object.entries(files)) await writeFile(join(directory, name), content);
-  for (const [name, content] of Object.entries(extra)) {
+  for (const [name, content] of Object.entries({ ...files, ...extra })) {
     await mkdir(dirname(join(directory, name)), { recursive: true });
     await writeFile(join(directory, name), content);
   }
@@ -193,39 +191,81 @@ test('rejects a precache worker that the browser cannot parse', async () => {
 });
 
 test('verifies an online-only preview closure with exact revision metadata', async () => {
-  const metadata = { pr: '12', head: 'a'.repeat(40), merge: 'b'.repeat(40) };
-  const directory = await previewRelease({}, metadata);
+  const directory = await previewRelease();
   try {
-    const result = verify(directory, '--preview', metadata.pr, metadata.head, metadata.merge);
+    const result = verify(directory, '--preview', ...previewArgs);
     assert.equal(result.status, 0, result.stderr);
+    assert.match(verify(directory, '--preview', ...previewArgs, '--require-voice').stderr, /Missing required voice index/);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
 });
 
 test('rejects preview references, install files, media, models, and raw sources', async () => {
-  const metadata = { pr: '12', head: 'a'.repeat(40), merge: 'b'.repeat(40) };
   const cases: Array<{ name: string; html?: string; extra?: Record<string, string> }> = [
     { name: 'missing relative asset', html: '<script src="./missing.js"></script>' },
     { name: 'external asset', html: '<script src="https://example.test/app.js"></script>' },
     { name: 'escaped asset', html: '<script src="../app.js"></script>' },
     { name: 'install manifest', extra: { 'manifest.webmanifest': '{}' } },
-    { name: 'voice catalog', extra: { [`assets/voice-index.${'a'.repeat(64)}.json`]: '{}' } },
+    { name: 'unreferenced voice index', extra: { [`assets/voice-index.${'a'.repeat(64)}.json`]: '{}' } },
     { name: 'model input', extra: { 'assets/model.onnx': 'model' } },
     { name: 'raw source', extra: { 'assets/source.ts': 'source' } },
-    { name: 'audio', extra: { 'voice/test.opus': 'audio' } },
+    { name: 'unindexed audio', extra: { 'voice/test.opus': 'audio' } },
     { name: 'stale worker', extra: { 'sw.js': 'worker' } },
   ];
   for (const candidate of cases) {
-    const directory = await previewRelease(candidate.extra, metadata);
+    const directory = await previewRelease(candidate.extra);
     try {
-      if (candidate.html) await writeFile(join(directory, 'index.html'), `<meta name="robots" content="noindex"><meta name="keycraft-preview" content="${metadata.pr} ${metadata.head} ${metadata.merge}">${candidate.html}`);
-      const result = verify(directory, '--preview', metadata.pr, metadata.head, metadata.merge);
+      if (candidate.html) await writeFile(join(directory, 'index.html'), `<meta name="robots" content="noindex"><meta name="keycraft-preview" content="${previewArgs.join(' ')}">${candidate.html}`);
+      const result = verify(directory, '--preview', ...previewArgs);
       assert.notEqual(result.status, 0, candidate.name);
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
   }
+});
+
+test('checks a preview pack against its own revision and verifies static clips independently before publishing', async t => {
+  const site = await previewRelease();
+  t.after(() => rm(site, { recursive: true, force: true }));
+  const htmlPath = join(site, 'index.html');
+  const html = await readFile(htmlPath, 'utf8');
+  await mkdir(join(site, 'assets'));
+  await mkdir(join(site, 'voice'));
+  const clip = join(site, 'voice', `${clipDigest}.opus`);
+  await writeFile(clip, fixtureOpus);
+
+  async function publishIndex(texts: string[]) {
+    const bytes = JSON.stringify(fixtureIndex(texts));
+    const name = `assets/voice-index.${createHash('sha256').update(bytes).digest('hex')}.json`;
+    const path = join(site, name);
+    await writeFile(path, bytes);
+    await writeFile(htmlPath, `<meta name="keycraft-voice-index" content="./${name}">${html}`);
+    return path;
+  }
+
+  const verifyBuild = () => verify(site, '--preview', ...previewArgs, '--require-voice');
+  const verifyPublisher = () => spawnSync(process.execPath, ['tools/verify-preview.mjs', site, ...previewArgs], { encoding: 'utf8' });
+  const texts = [...voiceCatalog()];
+  const partial = await publishIndex(texts.slice(1));
+  assert.match(verifyBuild().stderr, /Voice catalog is missing prompt/);
+  await rm(partial);
+  await publishIndex(texts);
+  const checked = verifyBuild();
+  assert.equal(checked.status, 0, checked.stderr);
+  const published = verifyPublisher();
+  assert.equal(published.status, 0, published.stderr);
+
+  const stale = join(site, 'voice', 'stale.opus');
+  await writeFile(stale, fixtureOpus);
+  assert.match(verifyPublisher().stderr, /Unindexed or stale voice file/);
+  await rm(stale);
+  const altered = Buffer.from(fixtureOpus);
+  altered[altered.length - 1] ^= 1;
+  await writeFile(clip, altered);
+  assert.match(verifyPublisher().stderr, /Wrong voice clip digest/);
+  await rm(clip);
+  assert.match(verifyPublisher().stderr, /Missing voice clip/);
 });
 
 test('verifies a complete required voice catalog with deduplicated clips', async () => {

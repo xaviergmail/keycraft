@@ -47,13 +47,13 @@ Progress and cached voice clips stay on the browser origin where they were saved
 
 ### Narration release clearance
 
-The Pages build uses Piper 1.4.2 and ONNX Runtime 1.24.4 on Python 3.12, the [pinned Lessac Medium voice](https://huggingface.co/rhasspy/piper-voices/blob/670c4b326e8dfbdbbe6c14a9c5f56d4bb93dcd05/en/en_US/lessac/medium/MODEL_CARD), and FFmpeg/libopus at a 24 kb/s target. [`tools/render-voice.py`](tools/render-voice.py) verifies the model and config digests. The checked revision's `voiceCatalog()` supplies the exact text keys. The release includes the index and clips, not the renderer or model; the worker precaches the index, not the clips.
+Eligible recorded-voice previews and the official Pages build use the same [render action](.github/actions/render-narration/action.yml): Piper 1.4.2 and ONNX Runtime 1.24.4 on Python 3.12, the [pinned Lessac Medium voice](https://huggingface.co/rhasspy/piper-voices/blob/670c4b326e8dfbdbbe6c14a9c5f56d4bb93dcd05/en/en_US/lessac/medium/MODEL_CARD), and FFmpeg/libopus at a 24 kb/s target. [`tools/render-voice.py`](tools/render-voice.py) verifies model and config digests and uses the checked revision's `voiceCatalog()` for exact text keys. Sites include the index and clips, not the renderer or model. The official worker precaches the index, not the clips.
 
-The maintainer cleared the generated Lessac clips for KeyCraft's non-commercial educational use in [#10](https://github.com/xaviergmail/keycraft/issues/10). Restrict the source repository's `narration-release` environment to `main`. Its `KEYCRAFT_LESSAC_CLEARANCE` secret is a JSON record with `modelSha256` (the pinned `MODEL_SHA` in `tools/render-voice.py`), `use` set to `public-keycraft-pages-opus`, `reference` (the HTTPS clearance record), and `attribution` (the public voice and dataset credit). Only that credit is published. Revisit clearance before changing the voice or use; never publish the model.
+The maintainer cleared the generated Lessac clips for KeyCraft's non-commercial educational use in [#10](https://github.com/xaviergmail/keycraft/issues/10). Set the source repository's `KEYCRAFT_LESSAC_CLEARANCE` Actions **variable** to the public JSON record: `modelSha256` (the pinned `MODEL_SHA`), `use` (`public-keycraft-pages-opus`), `reference` (the HTTPS clearance record), and `attribution` (the public voice and dataset credit). Both builds require that record and publish the credit. Do not put credentials in the variable or expose environment secrets to preview builds; the official `narration-release` environment remains restricted to `main`. Revisit clearance before changing the voice or use.
 
 ### PR previews
 
-Preview links use `https://xaviergmail.github.io/keycraft-previews/pr/<number>/`. These are public beta builds, not the official release. They share production browser storage because the host is the same. Use a separate browser profile if you want to keep your progress separate. Preview builds have no install manifest, service worker, or recordings.
+Preview links use `https://xaviergmail.github.io/keycraft-previews/pr/<number>/`. They share production browser storage because the host is the same; use a separate browser profile to keep your progress separate. Previews have no install manifest or service worker. If the checked revision includes recorded narration, its preview serves its own verified catalog. Select **Spoken prompts → Voice engine → Recorded voice**, start a drill, and use **Replay prompt** to hear its recording after a cold fetch.
 
 Previews are limited to open same-repository PRs targeting `main`, including drafts. The author and requesting actor need current repository write, maintain, or admin access; a prior contribution alone does not qualify. Forks receive ordinary read-only checks even if their authors have write access. Both [preview builds](.github/workflows/build-previews.yml) and [publication](.github/workflows/publish-previews.yml) are controlled by `main`.
 
@@ -65,6 +65,8 @@ KEYCRAFT_PREVIEW_PR=1 KEYCRAFT_PREVIEW_HEAD="$head" KEYCRAFT_PREVIEW_MERGE="$hea
 node tools/verify-site.mjs dist --preview 1 "$head" "$head"
 npm run preview
 ```
+
+To audition a local staged catalog, set `KEYCRAFT_VOICE_DIR` for the Vite build and append `--require-voice` to the verification command.
 
 #### Maintainer setup and rollback
 

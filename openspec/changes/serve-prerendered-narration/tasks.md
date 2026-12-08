@@ -20,13 +20,13 @@
 ## 4. Packaged app acceptance
 
 - [x] 4.1 Use the existing disposable production test setup to verify playback from `/` and `/keycraft/`, a cold clip fetch followed by cache reuse after offline reload, and no Opus fetch during core offline installation or in muted/Browser voice mode. Exercise missing, slow, and unsupported audio without blocking input.
-- [ ] 4.2 Audition actual packaged audio in Chromium and an Ogg Opus-capable Safari/WebKit target. Verify letter A, sharps/flats, compact chord names, requested guide tones and progression stages, and Replay; verify an unsupported container uses browser speech or text rather than requesting recorded media.
+- [x] 4.2 Audition actual packaged audio in Chromium and an Ogg Opus-capable Safari/WebKit target. Verify letter A, sharps/flats, compact chord names, requested guide tones and progression stages, and Replay; verify an unsupported container uses browser speech or text rather than requesting recorded media.
 - [x] 4.3 Serve successive releases while a chord progression and an explicit catalog download are active. Verify update deferral, compatible clip reuse, safe fallback for absent old uncached clips, isolation of incompatible clips, and unchanged saved progress after a safe reload.
 
 ## Verification
 
 - Local renderer smoke: four pinned Lessac clips, 15,963 encoded bytes in 3.782 seconds. `ffprobe` identified Opus; Chromium and WebKit decoded and replayed the four private samples. Playback was instrumented, not a listening sign-off. No rendered speech was uploaded.
 - `npm run check`, focused voice/release tests, `actionlint`, and Chromium packaged-app tests passed. Successive releases kept the old app through a progression stage and bulk download without losing progress, reused compatible recordings, fell back for an actual retired clip URL, and fetched fresh audio for an incompatible rendering.
-- The maintainer's [clearance in #10](https://github.com/xaviergmail/keycraft/issues/10#issuecomment-7465809731) is recorded with the pinned model digest and attribution in the `main`-only `narration-release` environment. `render-voice.py --check-clearance` accepted that record. No change in authorized use or model redistribution.
+- The [maintainer clearance in #10](https://github.com/xaviergmail/keycraft/issues/10#issuecomment-7465809731) was accepted with the pinned model digest and attribution. Use the same public clearance record for release and preview rendering. No change in authorized use or model redistribution.
 - Authorized full rehearsal: 1,332 clips, 7,288,357 Opus bytes, 240.274 seconds local render. The clean Vite output passed `tools/verify-site.mjs --require-voice`; neither clips nor the model were uploaded from the rehearsal.
-- Chromium decoded six real catalog clips covering A, sharps/flats, a compact chord name, guide tones, and a progression cue. Human listening sign-off is tracked in [#13](https://github.com/xaviergmail/keycraft/issues/13).
+- Chromium decoded six real catalog clips covering A, sharps/flats, a compact chord name, guide tones, and a progression cue. The maintainer [signed off in #13](https://github.com/xaviergmail/keycraft/issues/13#issuecomment-7510712896) and approved serving recordings on eligible PR previews before merging.

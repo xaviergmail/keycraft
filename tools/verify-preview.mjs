@@ -3,14 +3,16 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cleanReference, fail, namedMeta, openSite, referencesInCss, requireFile } from './site-files.mjs';
+import { readVoiceIndex, verifyVoiceFiles } from './verify-voice.mjs';
 
-export function verifyPreview(directory, args) {
+export function verifyPreview(directory, args, { requireVoice = false, voiceCatalog } = {}) {
   const [pr, head, merge] = args;
   if (!directory || args.length !== 3 || !/^[1-9]\d*$/.test(pr) || !Number.isSafeInteger(Number(pr)) ||
       !/^[0-9a-f]{40}$/.test(head) || !/^[0-9a-f]{40}$/.test(merge)) {
-    fail('Usage: node tools/verify-site.mjs <site> --preview <pr> <head> <merge>');
+    fail('Usage: node tools/verify-site.mjs <site> --preview <pr> <head> <merge> [--require-voice]');
   }
-  const { root, allFiles, index, allowed } = openSite(directory);
+  const site = openSite(directory);
+  const { root, allFiles, index, allowed } = site;
   const preview = namedMeta(index, 'keycraft-preview');
   if (preview.length !== 1 || preview[0].content !== `${pr} ${head} ${merge}`) {
     fail('Preview metadata does not match the requested PR and revisions');
@@ -18,15 +20,15 @@ export function verifyPreview(directory, args) {
   const robots = namedMeta(index, 'robots');
   if (robots.length !== 1 || robots[0].content !== 'noindex') fail('Preview must be marked noindex');
   if (namedMeta(index, 'keycraft-release').length) fail('Preview must not contain a production release stamp');
-  if (namedMeta(index, 'keycraft-voice-index').length) fail('Preview must not contain a voice catalog');
+  const voice = readVoiceIndex(site, requireVoice);
+  const voiceClips = verifyVoiceFiles(site, voice, voiceCatalog);
 
   const install = /(?:^|\/)(?:manifest\.webmanifest|sw(?:\.[0-9a-f]{16})?\.js|icon(?:-\d+)?\.svg)$/i;
   const forbiddenType = /\.(?:map|tsx?|[cm]ts|svelte|vue|onnx|bin|gguf|safetensors|pt|pth|ckpt|pb|tflite|wav|ogg|opus|mp3|m4a|aac|aiff|oga|mka|flac|webm)$/i;
-  if (existsSync(join(root, 'voice'))) fail('Preview contains narration assets: voice/');
+  if (!voice && existsSync(join(root, 'voice'))) fail('Unindexed or stale voice file: voice/');
   for (const name of allFiles) {
     if (install.test(name)) fail(`Preview contains an install artifact: ${name}`);
-    if (forbiddenType.test(name)) fail(`Preview contains a disallowed file: ${name}`);
-    if (/(?:^|\/)voice-index\.[0-9a-f]{64}\.json$/i.test(name)) fail(`Preview contains narration assets: ${name}`);
+    if (forbiddenType.test(name) && !voiceClips.has(name)) fail(`Preview contains a disallowed file: ${name}`);
     if (!name.endsWith('.css')) continue;
     for (const reference of referencesInCss(readFileSync(join(root, name), 'utf8'))) {
       const target = cleanReference(reference, name);

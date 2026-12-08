@@ -3,7 +3,7 @@
 ## 1. Preview build and checks
 
 - [x] 1.1 Add an explicit online-only preview build in Vite and the app shell. Keep relative assets, show PR and head revision, add `noindex`, and disable worker registration, offline status, and the install manifest. In the focused release/browser tests, serve the build below a realistic `pr/<number>/` path, play a drill, and confirm an ordinary production build still installs and goes offline.
-- [x] 1.2 Extend `tools/verify-site.mjs` with a preview asset profile without relaxing its default production contract. Cover invalid or missing relative assets, out-of-scope paths, stray install files, narration catalogs, model files, and raw sources in `tests/release.test.ts`. Document the local preview build and verify its output with the preview profile.
+- [x] 1.2 Verify the preview asset closure without relaxing production checks. Cover invalid or missing relative assets, out-of-scope paths, stray install files, model files, and raw sources in `tests/release.test.ts`. Document the local preview build and verify its output with the preview profile.
 - [x] 1.3 Keep `checks.yml` read-only and non-publishing. Add a `main`-owned preview build that verifies current write access and same-repository PR identity before checkout. Check and build the exact approved merge SHA with read-only permissions, no environment secrets or shared cache, and stage a run-attempt artifact. Verify drafts are eligible, forks and non-contributors are not, and a failed check cannot stage a preview.
 
 ## 2. Protected preview publishing
@@ -17,6 +17,7 @@
 
 - [ ] 3.1 Verify a live draft preview, overlapping contributor PRs, a rejected update, and cleanup without changing the other preview or promoting a PR to production. Verify a fork receives ordinary checks only and preview jobs are not required to merge.
 - [x] 3.2 In a disposable Chromium profile, load a production-shaped build and preview under separate paths on one origin. Play a preview drill and verify the shared-data warning, unchanged official worker scope, and no preview installation or offline readiness. Verify the official Pages URL and release permissions and trigger. Run `npm run check` and the focused release and preview browser checks after the final edits.
+- [ ] 3.3 Use the shared render action in the trusted preview workflow. Verify exact catalog coverage in the build and the complete indexed-media closure in the trusted publisher. Play actual recordings on PR #11's public preview without merging, and confirm the official site is unchanged.
 
 ## Verification
 

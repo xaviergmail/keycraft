@@ -223,8 +223,19 @@ export function pwa() {
         if (html?.type !== 'asset' || typeof html.source !== 'string' || !html.source.includes('</head>')) {
           throw new Error('Cannot stamp the KeyCraft release ID: missing index.html head');
         }
+        const bundleNames = Object.keys(bundle).filter(name => !name.startsWith('voice/'));
+        const voice = readVoiceCatalog(process.env.KEYCRAFT_VOICE_DIR);
+        if (voice) {
+          this.emitFile({ type: 'asset', fileName: voice.indexName, source: voice.indexBytes });
+          for (const clip of voice.clips) {
+            this.emitFile({ type: 'asset', fileName: clip.name, source: clip.bytes });
+          }
+          const reference = `./${voice.indexName}`;
+          html.source = html.source.replace('</head>', `  <meta name="keycraft-voice-index" content="${reference}">\n</head>`);
+        }
+
         if (preview) {
-          for (const name of Object.keys(bundle)) {
+          for (const name of bundleNames) {
             if (/^(?:manifest\.webmanifest|icon(?:-\d+)?\.svg|sw(?:\.[0-9a-f]{16})?\.js)$/.test(name)) delete bundle[name];
           }
           html.source = html.source
@@ -237,25 +248,11 @@ export function pwa() {
           return;
         }
 
-        const bundleNames = Object.keys(bundle).filter(name => !name.startsWith('voice/'));
-        const voice = readVoiceCatalog(process.env.KEYCRAFT_VOICE_DIR);
-        const generated = new Map();
-        if (voice) {
-          this.emitFile({ type: 'asset', fileName: voice.indexName, source: voice.indexBytes });
-          generated.set(voice.indexName, voice.indexBytes);
-          for (const clip of voice.clips) {
-            this.emitFile({ type: 'asset', fileName: clip.name, source: clip.bytes });
-          }
-          const reference = `./${voice.indexName}`;
-          html.source = html.source.replace('</head>', `  <meta name="keycraft-voice-index" content="${reference}">\n</head>`);
-        }
-
         const names = [...new Set([...bundleNames, ...STATIC_FILES, ...(voice ? [voice.indexName] : [])])].sort();
         const assets = names.map(name => {
           const entry = bundle[name];
-          const content = generated.get(name) ?? (entry
-            ? (entry.type === 'chunk' ? entry.code : entry.source)
-            : readFileSync(join(publicDir, name)));
+          const content = name === voice?.indexName ? voice.indexBytes :
+            entry ? (entry.type === 'chunk' ? entry.code : entry.source) : readFileSync(join(publicDir, name));
           const hash = createHash('sha256').update(content).digest('hex');
           return [normaliseAssetPath(name), hash];
         });

@@ -56,12 +56,17 @@ Preview build jobs SHALL run separately from publishing, with read-only permissi
 - **THEN** the official workflow deploys only its own checked artifact and is neither blocked nor replaced by preview work
 
 ### Requirement: Serve online-only previews on the approved Pages path
-Previews SHALL use the separate `xaviergmail/keycraft-previews` Pages repository on the production origin. They SHALL disclose that browser data is shared and run online without registering a service worker, offering installation, or claiming offline readiness. Preview builds SHALL NOT publish generated narration audio or model inputs.
+Previews SHALL use the separate `xaviergmail/keycraft-previews` Pages repository on the production origin. They SHALL disclose that browser data is shared and run online without registering a service worker, offering installation, or claiming offline readiness. Previews MAY serve the checked revision's verified, cleared narration catalog but SHALL NOT publish model inputs.
 
 #### Scenario: Test a preview from a browser that uses production
 - **GIVEN** the browser has production data and a worker scoped to `/keycraft/`
 - **WHEN** a learner opens a preview under `/keycraft-previews/pr/<number>/`
 - **THEN** the page warns about shared browser data, remains outside the official worker scope, and neither registers a worker nor offers offline installation
+
+#### Scenario: Audition recorded narration before merging
+- **WHEN** an eligible checked PR revision includes the prerecorded narration renderer
+- **THEN** its preview renders and verifies its own complete catalog using the same release rules as production
+- **AND** the reviewer can play and replay its recordings at the preview URL without merging or updating the official site
 
 ### Requirement: Reconcile preview revisions and retirement
 Refresh only the PR’s own path with its verified revision. Failed or superseded work SHALL NOT replace a newer or last good preview, and its link SHALL NOT identify stale content as the current revision. After close or merge, retire the served path and PR link on successful cleanup publication without removing other open previews.

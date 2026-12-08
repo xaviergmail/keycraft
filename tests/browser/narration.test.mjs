@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { chromium } from 'playwright';
-import { voiceCatalog } from '../../src/prompts.ts';
 import { SAVE_KEY } from '../../src/progress-authority.ts';
 import { fixtureOpus } from '../fixtures/opus.mjs';
 import { buildRelease, serveRelease } from './site.mjs';
+import { opusName, stageVoice } from './voice-fixture.mjs';
 
 const ready = page => page.getByRole('heading', { name: 'Ready to play', exact: true });
 const replay = page => page.getByRole('button', { name: 'Replay prompt', exact: true });
@@ -23,22 +22,6 @@ const successorOpus = Buffer.from(
   'T2dnUwACAAAAAAAAAAAw6xU9AAAAAFMZc8gBE09wdXNIZWFkAQE4AYC7AAAAAABPZ2dTAAAAAAAAAAAAADDrFT0BAAAANGd/AQE/T3B1c1RhZ3MNAAAATGF2ZjU4Ljc2LjEwMAEAAAAeAAAAZW5jb2Rlcj1MYXZjNTguMTM0LjEwMCBsaWJvcHVzT2dnUwAEeAwAAAAAAAAw6xU9AgAAAO0LIsYEFhgZGXgL5ME27MWNjElGmXnIWCSg1F185gB4B8lyJ+FE6lXx8MDV3o2VOLQB7bnsbAB4B8l5yMlXwKISI/rvZ/Nr7bOn8e25/f2AeAfJecjJV8CiEiP672fza+2zp/Htuf3sAA==',
   'base64',
 );
-const opusName = bytes => `voice/${createHash('sha256').update(bytes).digest('hex')}.opus`;
-
-async function stageVoice(dir, bytes = fixtureOpus, profile = 'a'.repeat(64)) {
-  const filename = opusName(bytes).slice('voice/'.length);
-  const digest = filename.slice(0, -'.opus'.length);
-  const clips = [...voiceCatalog()].map(text => [text, digest, bytes.length]);
-  await mkdir(dir);
-  await Promise.all([
-    writeFile(join(dir, filename), bytes),
-    writeFile(join(dir, 'index.json'), JSON.stringify({
-      schema: 1, profile, attribution: 'Synthetic Opus QA fixture',
-      totalBytes: clips.length * bytes.length, clips,
-    })),
-  ]);
-  return dir;
-}
 
 async function observeNativeAudio(context, preference = {}) {
   await context.addInitScript(({ engine, muted, unsupported }) => {
