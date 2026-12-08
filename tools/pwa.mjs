@@ -1,8 +1,79 @@
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { lstatSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { isOggOpus, MAX_VOICE_CLIP_BYTES, MAX_VOICE_INDEX_BYTES, parseVoiceIndex, VOICE_INDEX_REF } from '../src/voice-index.ts';
 
 const STATIC_FILES = ['manifest.webmanifest', 'icon.svg', 'icon-192.svg', 'icon-512.svg'];
+const GIT_SHA = /^[0-9a-f]{40}$/;
+
+function previewMetadata() {
+  const pr = process.env.KEYCRAFT_PREVIEW_PR;
+  const head = process.env.KEYCRAFT_PREVIEW_HEAD;
+  const merge = process.env.KEYCRAFT_PREVIEW_MERGE;
+  if (!/^[1-9]\d*$/.test(pr ?? '') || !Number.isSafeInteger(Number(pr))) {
+    throw new Error('KEYCRAFT_PREVIEW_PR must be a positive safe integer');
+  }
+  if (!GIT_SHA.test(head ?? '') || !GIT_SHA.test(merge ?? '')) {
+    throw new Error('KEYCRAFT_PREVIEW_HEAD and KEYCRAFT_PREVIEW_MERGE must be lowercase 40-character Git SHAs');
+  }
+  return { pr, head, merge };
+}
+
+function readVoiceCatalog(directory) {
+  if (!directory) return undefined;
+  if (!lstatSync(directory, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new Error(`Voice staging directory does not exist: ${directory}`);
+  }
+  const indexPath = join(directory, 'index.json');
+  if (!lstatSync(indexPath, { throwIfNoEntry: false })?.isFile()) {
+    throw new Error(`Voice staging directory is missing index.json: ${directory}`);
+  }
+  const indexBytes = readFileSync(indexPath);
+  if (indexBytes.byteLength > MAX_VOICE_INDEX_BYTES) {
+    throw new Error('Voice index exceeds the size limit');
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(indexBytes.toString('utf8'));
+  } catch (error) {
+    throw new Error(`Voice index is not valid JSON: ${error.message}`);
+  }
+  const index = parseVoiceIndex(parsed);
+  const indexHash = createHash('sha256').update(indexBytes).digest('hex');
+  const indexName = `assets/voice-index.${indexHash}.json`;
+  if (!VOICE_INDEX_REF.test(`./${indexName}`)) throw new Error('Generated voice index reference is invalid');
+
+  const expected = new Set(['index.json', ...index.clips.map(([, sha256]) => `${sha256}.opus`)]);
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    if (!entry.isFile() || !expected.has(entry.name)) {
+      throw new Error(`Unexpected voice staging entry: ${entry.name}`);
+    }
+  }
+  const clipsByDigest = new Map();
+  for (const [, sha256, expectedBytes] of index.clips) {
+    const existing = clipsByDigest.get(sha256);
+    if (existing) {
+      if (existing.expectedBytes !== expectedBytes) {
+        throw new Error(`Voice index gives conflicting lengths for ${sha256}.opus`);
+      }
+      continue;
+    }
+    const path = join(directory, `${sha256}.opus`);
+    if (!lstatSync(path, { throwIfNoEntry: false })?.isFile()) {
+      throw new Error(`Voice staging directory is missing ${sha256}.opus`);
+    }
+    const bytes = readFileSync(path);
+    if (bytes.byteLength !== expectedBytes || bytes.byteLength > MAX_VOICE_CLIP_BYTES) {
+      throw new Error(`Voice clip has the wrong length: ${sha256}.opus`);
+    }
+    if (!isOggOpus(bytes)) throw new Error(`Voice clip is not Ogg Opus: ${sha256}.opus`);
+    if (createHash('sha256').update(bytes).digest('hex') !== sha256) {
+      throw new Error(`Voice clip has the wrong digest: ${sha256}.opus`);
+    }
+    clipsByDigest.set(sha256, { name: `voice/${sha256}.opus`, bytes, expectedBytes });
+  }
+  return { indexName, indexBytes, clips: [...clipsByDigest.values()] };
+}
 
 function normaliseAssetPath(name) {
   const clean = name.replaceAll('\\', '/').replace(/^\/+/, '');
@@ -134,13 +205,16 @@ self.addEventListener('fetch', event => {
 
 /** @returns {import('vite').Plugin} */
 export function pwa() {
+  let preview = false;
+  let metadata;
   let publicDir;
-
   return {
     name: 'keycraft-pwa',
     apply: 'build',
     configResolved(config) {
+      preview = config.mode === 'pr-preview';
       publicDir = config.publicDir || join(config.root, 'public');
+      if (preview) metadata = previewMetadata();
     },
     generateBundle: {
       order: 'post',
@@ -149,12 +223,36 @@ export function pwa() {
         if (html?.type !== 'asset' || typeof html.source !== 'string' || !html.source.includes('</head>')) {
           throw new Error('Cannot stamp the KeyCraft release ID: missing index.html head');
         }
-        const names = [...new Set([...Object.keys(bundle), ...STATIC_FILES])].sort();
+        const bundleNames = Object.keys(bundle).filter(name => !name.startsWith('voice/'));
+        const voice = readVoiceCatalog(process.env.KEYCRAFT_VOICE_DIR);
+        if (voice) {
+          this.emitFile({ type: 'asset', fileName: voice.indexName, source: voice.indexBytes });
+          for (const clip of voice.clips) {
+            this.emitFile({ type: 'asset', fileName: clip.name, source: clip.bytes });
+          }
+          const reference = `./${voice.indexName}`;
+          html.source = html.source.replace('</head>', `  <meta name="keycraft-voice-index" content="${reference}">\n</head>`);
+        }
+
+        if (preview) {
+          for (const name of bundleNames) {
+            if (/^(?:manifest\.webmanifest|icon(?:-\d+)?\.svg|sw(?:\.[0-9a-f]{16})?\.js)$/.test(name)) delete bundle[name];
+          }
+          html.source = html.source
+            .replace(/\s*<link\b[^>]*\brel=["']manifest["'][^>]*>/gi, '')
+            .replace(/\s*<link\b[^>]*\brel=["'](?:icon|shortcut icon)["'][^>]*>/gi, '')
+            .replace(
+              '</head>',
+              `  <meta name="robots" content="noindex">\n  <meta name="keycraft-preview" content="${metadata.pr} ${metadata.head} ${metadata.merge}">\n</head>`,
+            );
+          return;
+        }
+
+        const names = [...new Set([...bundleNames, ...STATIC_FILES, ...(voice ? [voice.indexName] : [])])].sort();
         const assets = names.map(name => {
           const entry = bundle[name];
-          const content = entry
-            ? (entry.type === 'chunk' ? entry.code : entry.source)
-            : readFileSync(join(publicDir, name));
+          const content = name === voice?.indexName ? voice.indexBytes :
+            entry ? (entry.type === 'chunk' ? entry.code : entry.source) : readFileSync(join(publicDir, name));
           const hash = createHash('sha256').update(content).digest('hex');
           return [normaliseAssetPath(name), hash];
         });

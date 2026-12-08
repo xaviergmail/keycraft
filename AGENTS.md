@@ -10,11 +10,11 @@ KeyCraft is a browser-only adaptive piano theory trainer for notes, intervals, s
 
 - `src/catalog.ts` owns stable lesson IDs and musical recipes. `src/prompts.ts` generates stable, spelled prompts for practice, worked examples, and continuation. Keep pitch classes for judging separate from spelled keys for scoring.
 - `src/game.ts` owns the active exercise and clocks; `src/evaluate.ts` judges scope-local notes from `src/input.ts`. Keep teaching and continuation unscored and release old latched input without erasing other owners. `src/schedule.ts` gates admission on full-path mastery and chooses focus and review.
-- `src/record.ts` and `src/results.ts` commit and summarize outcomes; `src/storage.ts` migrates and persists `keycraft-midi-arcade-v1`. `src/voice.ts` separates playback from optional Kokoro synthesis in `src/voice-worker.ts`.
+- `src/record.ts` and `src/results.ts` commit and summarize outcomes; `src/storage.ts` migrates and persists `keycraft-midi-arcade-v1`. `src/voice.ts` plays and caches indexed recordings or uses Browser voice. `voiceCatalog()` in `src/prompts.ts` is the render inventory.
 
 ## Key Directories
 
-- `src/` is the editable Svelte/TypeScript app; `tests/` contains focused Node tests. `public/` contains install assets; `tools/` builds and verifies the static release.
+- `src/` is the editable Svelte/TypeScript app; `tests/` contains focused Node, Chromium, and Python preview publisher checks. `public/` contains install assets; `tools/` builds and verifies the static release.
 - `dist/` is the generated build used by Pages. Do not put editable source or checked-in assets there. `docs/initial-chat.md` is a historical handoff, not a spec.
 - `openspec/` holds accepted specs in `specs/` and proposals in `changes/`. OMP discovers the workflow skills in `.agents/skills/`; use `/skill:openspec-explore` to investigate or `/skill:openspec-propose` to draft a change.
 
@@ -33,7 +33,7 @@ npm run preview                               # Serve the production app and wor
 
 The Vite build uses relative asset URLs for both `/` and `/keycraft/`. Do not change the default base or rewrite generated references by hand.
 
-`.github/workflows/pages.yml` rebuilds the pushed commit on `main` and publishes only the fresh site files to GitHub Pages. No local rebuild is needed for deployment.
+`.github/workflows/pages.yml` rebuilds the checked `main` revision and requires a cleared and verified narration pack before deployment. The read-only PR workflow builds online-only previews separately. The approved sibling Pages path shares production browser storage; use a disposable profile.
 
 ## Code Conventions & Common Patterns
 
@@ -57,10 +57,10 @@ The Vite build uses relative asset URLs for both `/` and `/keycraft/`. Do not ch
 
 ## Runtime/Tooling Preferences
 
-Use Node.js 24 or later and npm with the checked-in lockfile; no backend. Web MIDI needs a supported browser, HTTPS or localhost, and permission. Kokoro fetches pinned optional runtime/model assets and synthesizes in a module worker, never on the main thread.
+Use Node.js 24 or later and npm with the checked-in lockfile; no backend. Web MIDI needs a supported browser, HTTPS or localhost, and permission. Piper/FFmpeg run only at build time. Keep model inputs out of the site and Opus payloads out of the mandatory precache; preserve the 100 ms playback lookup deadline.
 
 ## Testing & QA
 
-Use `npm run check` and the relevant `node --test tests/*.test.ts` files. Automated legacy-save tests load synthetic saves from `tests/fixtures/`. [`acceptance.json`](openspec/changes/archive/2026-11-29-rebuild-keycraft-pwa/fixtures/acceptance.json) is historical manual QA evidence, not a test dependency.
+Use `npm run check` and the relevant `node --test tests/*.test.ts` files; run `npm run test:publisher` for the Python publisher checks. Automated legacy-save tests load synthetic saves from `tests/fixtures/`. [`acceptance.json`](openspec/changes/archive/2026-11-29-rebuild-keycraft-pwa/fixtures/acceptance.json) is historical manual QA evidence, not a test dependency.
 
 Verify actual input, dialogs, summaries, and export in a browser. Serve successive production builds below `/keycraft/` on a disposable origin to check offline reload and safe activation. Publish an update while a chord progression is playing; the old page must stay through feedback and results and switch only at a safe return to Ready. For voice/MIDI, distinguish simulated failures and device input from real audio and hardware checks.

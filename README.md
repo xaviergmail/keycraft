@@ -1,6 +1,6 @@
 # KEYCRAFT
 
-Adaptive piano theory practice with Web MIDI, browser-local progress, and optional Kokoro voice prompts.
+Adaptive piano theory practice with Web MIDI, browser-local progress, and optional prerecorded or browser voice prompts.
 
 ## Run locally
 
@@ -23,7 +23,7 @@ node tools/verify-site.mjs dist
 npm run preview
 ```
 
-`dist/` is generated static output. Use the production preview to verify installation, offline practice, and updates; the development server does not register a service worker.
+`dist/` is generated static output. Use the production preview to verify installation, offline practice, and updates; the development server does not register a service worker. A normal local build has no narration catalog and uses Browser voice or text.
 
 Run the production Chromium regressions separately from `npm test` and the Pages gate:
 
@@ -32,16 +32,51 @@ npx playwright install chromium
 npm run test:browser
 ```
 
-The browser tests exercise coordinated saves, backup restore, and updates in disposable profiles on loopback `/keycraft/` origins. They simulate storage faults, an older writer, and MIDI permission requests; no native permission prompt or physical MIDI device is required. Temporary releases and browser profiles are removed at teardown.
+The browser tests run on disposable loopback sites. They exercise coordinated saves, backup restore, preview worker scope, narration playback, and safe updates. They use simulated storage faults and MIDI permission requests and non-speech test audio; no physical MIDI device or licensed audio is required.
+
+Run `npm run test:publisher` with Python 3 to exercise preview intake and reconciliation without GitHub credentials. Read-only PR checks run that suite as well.
 
 ## Publish to GitHub Pages
 
 1. A repository administrator sets **Settings → Pages → Build and deployment → Source** to **GitHub Actions** and makes sure the `github-pages` environment allows deployments from `main`.
-2. Open a pull request to run the [read-only checks workflow](.github/workflows/checks.yml). It uses Node 24, `npm ci`, `npm run check`, and `npm test`; it cannot publish to Pages.
-3. Push to `main`. The [Pages workflow](.github/workflows/pages.yml) runs the same checks against the exact pushed commit. Only then does it build, verify, and upload that commit's site. A failed prerequisite leaves the previous site live. No local rebuild is needed for Pages.
+2. Open a pull request to run the [read-only checks workflow](.github/workflows/checks.yml). It cannot build previews, publish to Pages, or render narration. A separate workflow on `main` checks and builds previews for eligible contributors.
+3. Push to `main` only after public voice clearance is recorded. The [Pages workflow](.github/workflows/pages.yml) checks that exact revision, renders its narration catalog, and verifies the site before upload. Missing clearance, incomplete audio, or a failed check leaves the previous site live. No local rebuild is needed for Pages.
 4. Open **Actions → Deploy to GitHub Pages** and select the run for that commit. Check that `checks`, `build`, and `deploy` succeeded. Open the URL shown by the `deploy` job (normally `https://xaviergmail.github.io/keycraft/`) and answer a drill to confirm the site works.
 
 Progress and cached voice clips stay on the browser origin where they were saved. Data from localhost does not carry over to GitHub Pages.
+
+### Narration release clearance
+
+Eligible recorded-voice previews and the official Pages build use the same [render action](.github/actions/render-narration/action.yml): Piper 1.4.2 and ONNX Runtime 1.24.4 on Python 3.12, the [pinned Lessac Medium voice](https://huggingface.co/rhasspy/piper-voices/blob/670c4b326e8dfbdbbe6c14a9c5f56d4bb93dcd05/en/en_US/lessac/medium/MODEL_CARD), and FFmpeg/libopus at a 24 kb/s target. [`tools/render-voice.py`](tools/render-voice.py) verifies model and config digests and uses the checked revision's `voiceCatalog()` for exact text keys. Sites include the index and clips, not the renderer or model. The official worker precaches the index, not the clips.
+
+The maintainer cleared the generated Lessac clips for KeyCraft's non-commercial educational use in [#10](https://github.com/xaviergmail/keycraft/issues/10). Set the source repository's `KEYCRAFT_LESSAC_CLEARANCE` Actions **variable** to the public JSON record: `modelSha256` (the pinned `MODEL_SHA`), `use` (`public-keycraft-pages-opus`), `reference` (the HTTPS clearance record), and `attribution` (the public voice and dataset credit). Both builds require that record and publish the credit. Do not put credentials in the variable or expose environment secrets to preview builds; the official `narration-release` environment remains restricted to `main`. Revisit clearance before changing the voice or use.
+
+### PR previews
+
+Preview links use `https://xaviergmail.github.io/keycraft-previews/pr/<number>/`. They share production browser storage because the host is the same; use a separate browser profile to keep your progress separate. Previews have no install manifest or service worker. If the checked revision includes recorded narration, its preview serves its own verified catalog. Select **Spoken prompts → Voice engine → Recorded voice**, start a drill, and use **Replay prompt** to hear its recording after a cold fetch.
+
+Previews are limited to open same-repository PRs targeting `main`, including drafts. The author and requesting actor need current repository write, maintain, or admin access; a prior contribution alone does not qualify. Forks receive ordinary read-only checks even if their authors have write access. Both [preview builds](.github/workflows/build-previews.yml) and [publication](.github/workflows/publish-previews.yml) are controlled by `main`.
+
+To build and verify a local preview:
+
+```sh
+head=$(git rev-parse HEAD)
+KEYCRAFT_PREVIEW_PR=1 KEYCRAFT_PREVIEW_HEAD="$head" KEYCRAFT_PREVIEW_MERGE="$head" npm run build -- --mode pr-preview
+node tools/verify-site.mjs dist --preview 1 "$head" "$head"
+npm run preview
+```
+
+To audition a local staged catalog, set `KEYCRAFT_VOICE_DIR` for the Vite build and append `--require-voice` to the verification command.
+
+#### Maintainer setup and rollback
+
+1. Use GitHub Actions Pages in `xaviergmail/keycraft-previews`. Install [`tools/preview-host.yml`](tools/preview-host.yml) there as `.github/workflows/pages.yml`. Restrict the destination `github-pages` environment to `main`.
+2. Generate a dedicated Ed25519 SSH deploy key. Install its public half with **Allow write access** in the sibling repository's **Settings → Deploy keys**, not in the source repository. Store the private half as `KEYCRAFT_PREVIEW_DEPLOY_KEY` in the source's `main`-restricted `preview-publish` environment. No GitHub App or cross-repository API token is needed.
+3. In the source repository's Actions policies, target only `.github/workflows/publish-previews.yml` and allow `workflow_run`, `pull_request_target`, `schedule`, and `workflow_dispatch`. Public repositories block `pull_request_target` by default. This exception lets the trusted publisher handle PR close events as metadata; it never checks out PR code.
+4. Once both trusted workflow files are on `main`, the event policy is active, and the sibling key scope is verified, set source repository variable `KEYCRAFT_PREVIEWS_ENABLED` to `true`. For an existing eligible PR, run `gh workflow run build-previews.yml --ref main -f pr=11` (replace `11` with its number).
+5. A **Live** comment names the checked head and merge revisions verified on Pages. **Stale** means the link, if present, serves the last good revision. **Retired** means the verified Pages snapshot removed the URL. Retry the sibling deployment on its current `main` and then rerun the source publisher (use the close-event run for a failed retirement). This does not deploy the official site.
+
+To stop publishing, unset `KEYCRAFT_PREVIEWS_ENABLED`, revoke the sibling deploy key, and remove the source environment secret and publisher event policy. To remove existing previews, disable Pages on the sibling repository.
 
 ## Practice
 
@@ -53,7 +88,7 @@ The **Guided curriculum** panel names the lesson and requirements that still nee
 
 Same-origin tabs save individual practice results together in IndexedDB. KeyCraft keeps a backward-readable localStorage copy for older releases. If an older tab overwrites that copy, KeyCraft can preserve a version it observes as a separate **Export save recovery** download; it cannot reconstruct writes it never saw. If saving is interrupted, keep the tab open, retry saving, or export your current progress. Exporting never marks pending progress as saved.
 
-Kokoro prepares spoken prompts in the background after a model download. If a clip isn't ready, KeyCraft tries browser speech without waiting for synthesis. Once offline practice is ready, you can reload and train without downloading the model. Instrument audio comes from your piano.
+Prerecorded voice fetches only needed clips and saves them for replay. If a recording is unavailable or slow, KeyCraft uses Browser voice or text without waiting more than 100 ms for the clip. **Download voice catalog** saves the rest explicitly for offline use; it is not required for offline practice. Instrument audio comes from your piano.
 
 ## Back up or restore progress
 

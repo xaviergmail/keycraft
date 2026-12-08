@@ -148,6 +148,16 @@ progress::-moz-progress-bar { background: var(--brass); }
 .update-status { color: var(--muted); font-size: .85rem; }
 .route-link { background: transparent; border-color: transparent; text-decoration: none; }
 
+.preview-banner {
+  margin-block: .8rem 1.15rem;
+  padding: .7rem .85rem;
+  border: 1px solid var(--brass);
+  background: rgba(199, 157, 86, .12);
+  color: var(--cream);
+}
+.preview-banner strong { color: var(--focus); }
+.preview-banner code { color: var(--paper); overflow-wrap: anywhere; }
+
 .layout {
   display: grid;
   grid-template-columns: minmax(10.4rem, 13rem) minmax(0, 1fr) minmax(11.65rem, 14.5rem);

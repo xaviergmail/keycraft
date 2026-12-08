@@ -1,69 +1,14 @@
 #!/usr/bin/env node
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
-import { join, relative, resolve, sep } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { Script } from 'node:vm';
+import { voiceCatalog } from '../src/prompts.ts';
+import { cleanReference, fail, openSite, referencesInCss, requireFile } from './site-files.mjs';
+import { verifyPreview } from './verify-preview.mjs';
+import { readVoiceIndex, verifyVoiceFiles } from './verify-voice.mjs';
 
-const [directory] = process.argv.slice(2);
-
-function fail(message) {
-  throw new Error(message);
-}
-
-function filesUnder(root, current = root) {
-  const files = [];
-  for (const entry of readdirSync(current, { withFileTypes: true })) {
-    const path = join(current, entry.name);
-    if (entry.isDirectory()) files.push(...filesUnder(root, path));
-    else if (entry.isFile()) files.push(relative(root, path).replaceAll(sep, '/'));
-    else fail(`Unsupported entry in release: ${relative(root, path)}`);
-  }
-  return files;
-}
-
-function cleanReference(reference, fromFile) {
-  if (!reference || reference.startsWith('#') || reference.startsWith('data:')) return undefined;
-  if (/^(?:[a-z][a-z\d+.-]*:|[\\/])/i.test(reference.trimStart())) fail(`External or absolute asset reference: ${reference}`);
-  const sentinel = 'https://keycraft.invalid/keycraft/';
-  const base = new URL(fromFile, sentinel);
-  let resolved;
-  try {
-    resolved = new URL(reference, base);
-  } catch {
-    fail(`Invalid asset reference: ${reference}`);
-  }
-  let pathname;
-  try {
-    pathname = decodeURIComponent(resolved.pathname);
-  } catch {
-    fail(`Invalid escaped asset reference: ${reference}`);
-  }
-  if (resolved.origin !== base.origin || !pathname.startsWith('/keycraft/')) fail(`Escaped asset reference: ${reference}`);
-  const candidate = pathname.slice('/keycraft/'.length);
-  return candidate || 'index.html';
-}
-
-function requireFile(root, name, context) {
-  const target = resolve(root, name);
-  const rootPrefix = root.endsWith(sep) ? root : `${root}${sep}`;
-  if (target !== root && !target.startsWith(rootPrefix)) fail(`Asset escapes release: ${context}`);
-  if (!existsSync(target) || !lstatSync(target).isFile()) fail(`Missing ${context}: ${name}`);
-  return target;
-}
-
-function referencesInHtml(text) {
-  const references = [];
-  const pattern = /\b(?:src|href)=(["'])(.*?)\1/gi;
-  for (const match of text.matchAll(pattern)) references.push(match[2]);
-  return references;
-}
-
-function referencesInCss(text) {
-  const references = [];
-  const pattern = /url\(\s*(["']?)(.*?)\1\s*\)/gi;
-  for (const match of text.matchAll(pattern)) references.push(match[2]);
-  return references;
-}
+const [directory, ...options] = process.argv.slice(2);
 
 function parsePrecache(worker) {
   const match = worker.match(/const\s+PRECACHE\s*=\s*(\[[\s\S]*?\]);/);
@@ -80,23 +25,9 @@ function parsePrecache(worker) {
   }
 }
 
-function verify(directoryName) {
-  if (!directoryName) fail('Usage: node tools/verify-site.mjs <site-directory>');
-  const root = resolve(directoryName);
-  if (!existsSync(root) || !lstatSync(root).isDirectory()) fail(`Release directory does not exist: ${directoryName}`);
-  const allFiles = filesUnder(root);
-  if (!allFiles.length) fail('Release directory is empty');
-
-  const allowed = new Set();
-  const index = readFileSync(requireFile(root, 'index.html', 'entry HTML'), 'utf8');
-  allowed.add('index.html');
-  for (const reference of referencesInHtml(index)) {
-    const target = cleanReference(reference, 'index.html');
-    if (target) {
-      requireFile(root, target, `HTML reference ${reference}`);
-      allowed.add(target);
-    }
-  }
+function verify(directoryName, requireVoice) {
+  const site = openSite(directoryName);
+  const { root, allFiles, index, allowed } = site;
 
   const manifestName = [...allowed].find(name => name === 'manifest.webmanifest');
   if (!manifestName) fail('Entry HTML does not reference manifest.webmanifest');
@@ -113,6 +44,7 @@ function verify(directoryName) {
     allowed.add(target);
   }
 
+  const voice = readVoiceIndex(site, requireVoice);
   const required = new Set(allowed);
   const stableWorker = readFileSync(requireFile(root, 'sw.js', 'stable service worker'), 'utf8');
   new Script(stableWorker, { filename: 'sw.js' });
@@ -136,6 +68,7 @@ function verify(directoryName) {
       fail(`Invalid or duplicate precache asset: ${reference}`);
     }
     if (/\.(?:[cm]?tsx?|map)$/i.test(target)) fail(`Raw source in release: ${target}`);
+    if (target.startsWith('voice/')) fail(`Voice clip must not be in the mandatory precache: ${target}`);
     const asset = readFileSync(requireFile(root, target, `service worker precache ${reference}`));
     if (createHash('sha256').update(asset).digest('hex') !== expected) fail(`Wrong release content: ${target}`);
     cached.add(target);
@@ -144,6 +77,7 @@ function verify(directoryName) {
   for (const target of required) {
     if (!cached.has(target)) fail(`Required asset is not available offline: ${target}`);
   }
+  verifyVoiceFiles(site, voice, voiceCatalog);
 
   for (const name of allFiles.filter(file => file.endsWith('.css'))) {
     const text = readFileSync(join(root, name), 'utf8');
@@ -152,6 +86,7 @@ function verify(directoryName) {
       if (!target) continue;
       requireFile(root, target, `CSS reference ${reference}`);
       if (!cached.has(target)) fail(`CSS asset is not available offline: ${target}`);
+      allowed.add(target);
     }
   }
 
@@ -161,7 +96,16 @@ function verify(directoryName) {
 }
 
 try {
-  verify(directory);
+  const requireVoice = options.at(-1) === '--require-voice';
+  if (requireVoice) options.pop();
+  if (options[0] === '--preview') {
+    verifyPreview(directory, options.slice(1), { requireVoice, voiceCatalog });
+  } else {
+    if (options.length) {
+      fail('Usage: node tools/verify-site.mjs <site> [--preview <pr> <head> <merge>] [--require-voice]');
+    }
+    verify(directory, requireVoice);
+  }
 } catch (error) {
   process.stderr.write(`Release verification failed: ${error.message}\n`);
   process.exitCode = 1;
